@@ -1,0 +1,236 @@
+---
+Description: S3 static website with CloudFront and Route53 DNS record, 
+  and IAM Role for GitHub Action deployment
+
+###############################################################################
+Parameters:
+###############################################################################
+
+  pDomainNameApex:
+    Type: String
+    Description: The full domain name (e.g. www.example.com)
+    Default: gabrieltocci.com
+
+  pDomainNameWww:
+    Type: String
+    Description: The full domain name (e.g. www.example.com)
+    Default: www.gabrieltocci.com
+
+  pHostedZoneId:
+    Type: String
+    Description: The Route53 Hosted Zone ID for the domain
+    Default: ZYXK7JDK7RIVO
+
+  pAcmCertificateId:
+    Type: String
+    Description: ACM Certificate ARN (must be in us-east-1 for CloudFront)
+    Default: 9ec16b6f-8560-4ff7-9230-b997eed5e343
+
+  pGitHubOrg:
+    Description: Name of GitHub organization/user (case sensitive)
+    Type: String
+    Default: gabetocci@6478021
+
+  pRepositoryName:
+    Description: Name of GitHub repository (case sensitive)
+    Type: String
+    Default: gabrieltocci.com@1477291815
+
+  pRepositoryBranchName:
+    Description: Name of GitHub repository Branch (case sensitive)
+    Type: String
+    Default: aws-deploy
+
+###############################################################################
+Resources:
+###############################################################################
+
+  WebsiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref pDomainNameWww
+      AccessControl: Private
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: error.html
+
+  BucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebsiteBucket
+      PolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Sid: AllowCloudFrontAccess
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${WebsiteBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}
+
+  CloudFrontOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${pDomainNameWww}-OAC
+        Description: Access control for CloudFront to access S3 bucket
+        SigningProtocol: sigv4
+        SigningBehavior: always
+        OriginAccessControlOriginType: s3
+
+  ApexToWwwRedirect:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: ApexToWwwRedirect
+      AutoPublish: true
+      FunctionConfig:
+        Comment: ApexToWwwRedirect - redirect gabrieltocci.com to www with 301
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        function handler(event) {
+            var request = event.request;
+            var hostHeader = request.headers.host;
+            var host = hostHeader ? hostHeader.value.toLowerCase() : '';
+            var colon = host.indexOf(':');
+            if (colon !== -1) {
+                host = host.substring(0, colon);
+            }
+            var target = 'www.gabrieltocci.com';
+            if (host === 'gabrieltocci.com') {
+                var qs = '';
+                var q = request.querystring;
+                if (q) {
+                    var parts = [];
+                    for (var key in q) {
+                        if (q[key].multiValue) {
+                            for (var i = 0; i < q[key].multiValue.length; i++) {
+                                parts.push(key + '=' + q[key].multiValue[i].value);
+                            }
+                        } else if (q[key].value !== undefined && q[key].value !== '') {
+                            parts.push(key + '=' + q[key].value);
+                        } else {
+                            parts.push(key);
+                        }
+                    }
+                    if (parts.length > 0) {
+                        qs = '?' + parts.join('&');
+                    }
+                }
+                return {
+                    statusCode: 301,
+                    statusDescription: 'Moved Permanently',
+                    headers: {
+                        'location': { 'value': 'https://' + target + request.uri + qs }
+                    }
+                };
+            }
+            return request;
+        }
+
+  CloudFrontDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Ref pDomainNameWww
+      DistributionConfig:
+        Comment: !Ref pDomainNameWww
+        Enabled: true
+        DefaultRootObject: index.html
+        Aliases:
+          - !Ref pDomainNameWww
+          - !Ref pDomainNameApex
+        Origins:
+          - Id: S3Origin
+            DomainName: !GetAtt WebsiteBucket.RegionalDomainName
+            S3OriginConfig: {}
+            OriginAccessControlId: !Ref CloudFrontOriginAccessControl
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          ForwardedValues:
+            QueryString: false
+            Cookies:
+              Forward: none
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt ApexToWwwRedirect.FunctionARN
+        ViewerCertificate:
+          AcmCertificateArn: !Sub arn:${AWS::Partition}:acm:${AWS::Region}:${AWS::AccountId}:certificate/${pAcmCertificateId}
+          SslSupportMethod: sni-only
+        PriceClass: PriceClass_100
+        HttpVersion: http2
+        IPV6Enabled: true
+
+# test this first before removing existing A record for domain
+
+  DNSRecord:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref pHostedZoneId
+      Name: !Ref pDomainNameWww
+      Type: A
+      AliasTarget:
+        HostedZoneId: Z2FDTNDATAQYW2  # CloudFront's hosted zone ID (static value)
+        DNSName: !GetAtt CloudFrontDistribution.DomainName
+
+  DNSRecordApex:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref pHostedZoneId
+      Name: !Ref pDomainNameApex
+      Type: A
+      AliasTarget:
+        HostedZoneId: Z2FDTNDATAQYW2  # CloudFront's hosted zone ID (static value)
+        DNSName: !GetAtt CloudFrontDistribution.DomainName
+
+  # For Github Action to deploy
+
+  IAMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub github-deploy-${pRepositoryName}-${pRepositoryBranchName}
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub: !Sub repo:${pGitHubOrg}/${pRepositoryName}:ref:refs/heads/${pRepositoryBranchName}
+      Policies:
+        - PolicyName: GithubActionsPermissions
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${pDomainNameWww}
+                  - !Sub arn:${AWS::Partition}:s3:::${pDomainNameWww}/*
+              - Effect: Allow
+                Action:
+                  - cloudfront:CreateInvalidation
+                Resource:
+                  - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${CloudFrontDistribution}
+
+###############################################################################
+Outputs:
+###############################################################################
+
+  BucketName:
+    Value: !Ref WebsiteBucket
+  CloudFrontDomain:
+    Value: !GetAtt CloudFrontDistribution.DomainName

@@ -1,0 +1,1387 @@
+!!omap
+- Metadata: !!omap
+  - Version: '2.0'
+- Parameters: !!omap
+  - QSType: !!omap
+    - Type: String
+    - AllowedValues:
+      - LA
+      - TA
+      - MA
+    - Default: TA
+    - Description: '(Required) Specifies the type of the QuickSetup: either local
+        or organizational.'
+  - QSConfigurationId: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Required) Unique identifier of the deployed configuration.
+  - QSGlobalResourcesRegion: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Required) Name of the region to deploy global resources like S3
+        buckets.
+  - QSPrincipalOrgId: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Optional) The ID of the principal organization in which master
+        account is operating.
+  - UpdateSsmAgent: !!omap
+    - Type: String
+    - Default: 'true'
+    - AllowedValues:
+      - 'true'
+      - 'false'
+    - Description: (Optional) Whether the SSM agent should be periodically updated
+        (every 2 weeks).
+  - CollectInventory: !!omap
+    - Type: String
+    - Default: 'true'
+    - AllowedValues:
+      - 'true'
+      - 'false'
+    - Description: (Optional) Whether inventory should be periodically collected (every
+        30 minutes).
+  - ScanInstances: !!omap
+    - Type: String
+    - Default: 'true'
+    - AllowedValues:
+      - 'true'
+      - 'false'
+    - Description: (Optional) Whether instances should be periodically scanned for
+        patches (every day).
+  - InstallCloudWatchAgent: !!omap
+    - Type: String
+    - Default: 'false'
+    - AllowedValues:
+      - 'true'
+      - 'false'
+    - Description: (Optional) Whether the CloudWatch agent should be installed.
+  - UpdateCloudWatchAgent: !!omap
+    - Type: String
+    - Default: 'false'
+    - AllowedValues:
+      - 'true'
+      - 'false'
+    - Description: (Optional) Whether the CloudWatch agent should be periodically
+        updated (every 30 days).
+  - IsPolicyAttachAllowed: !!omap
+    - Type: String
+    - Default: 'false'
+    - AllowedValues:
+      - 'true'
+      - 'false'
+    - Description: (Optional) Whether Quicksetup is allowed to attach policies to
+        existing Instance profiles
+  - ProvidedInstanceProfileName: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Optional) Specifies the instance profile Name provided by the
+        user when QSType=LA.
+  - ProvidedAssumeRoleArn: !!omap
+    - Type: String
+    - Default: '*'
+    - Description: (Optional) Specifies the automation assume role Arn provided by
+        the user when QSType=LA.
+  - TargetType: !!omap
+    - Type: String
+    - Default: '*'
+    - AllowedValues:
+      - Tags
+      - InstanceIds
+      - '*'
+      - ResourceGroups
+    - Description: (Optional) Specifies the way in which instances are targeted -
+        applies only for local QuickSetup.
+  - TargetInstances: !!omap
+    - Type: String
+    - Default: '*'
+    - Description: (Optional) Specifies the instances to be targeted when QSType=LA
+        and TargetType=InstanceIds.
+  - TargetTagKey: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Optional) Specifies the tag key of instances to be targeted when
+        QSType=LA and TargetType=Tags
+  - TargetTagValue: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Optional) Specifies the tag value of instances to be targeted
+        when QSType=LA and TargetType=Tags
+  - ResourceGroupName: !!omap
+    - Type: String
+    - Default: ''
+    - Description: (Optional) Specifies the resource group name to be targeted when
+        QSType=LA and TargetType=ResourceGroups
+- Conditions: !!omap
+  - CreateUpdateSsmAgentAssociation: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: UpdateSsmAgent
+      - 'true'
+  - CreateCollectInventoryAssociation: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: CollectInventory
+      - 'true'
+  - CreateScanInstancesAssociation: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: ScanInstances
+      - 'true'
+  - CreateInstallAndManageCloudWatchAgentAssociation: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: InstallCloudWatchAgent
+      - 'true'
+  - UpdateCloudWatchAgentAssociation: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: UpdateCloudWatchAgent
+      - 'true'
+  - ShouldUpdateCloudWatchAgent: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: UpdateCloudWatchAgent
+      - 'true'
+  - AtLeastOneAssociationCreated: !!omap
+    - Fn::Or:
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: UpdateSsmAgent
+          - 'true'
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: CollectInventory
+          - 'true'
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: ScanInstances
+          - 'true'
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: InstallCloudWatchAgent
+          - 'true'
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: UpdateCloudWatchAgent
+          - 'true'
+  - IsTagValueNotSpecified: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: TargetTagValue
+      - ''
+  - IsTagKeyAndValueTargeted: !!omap
+    - Fn::And:
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: QSType
+          - LA
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: TargetType
+          - Tags
+      - !!omap
+        - Fn::Not:
+          - !!omap
+            - Condition: IsTagValueNotSpecified
+  - IsTagKeyOnlyTargeted: !!omap
+    - Fn::And:
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: QSType
+          - LA
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: TargetType
+          - Tags
+      - !!omap
+        - Condition: IsTagValueNotSpecified
+  - IsResourceGroupTargeted: !!omap
+    - Fn::And:
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: QSType
+          - LA
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: TargetType
+          - ResourceGroups
+  - IsOrgQuickSetup: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: QSType
+      - TA
+  - IsNoAutomationAssumeRoleProvided: !!omap
+    - Fn::Or:
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: QSType
+          - TA
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: ProvidedAssumeRoleArn
+          - '*'
+  - IsNoInstanceProfileProvided: !!omap
+    - Fn::Or:
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: QSType
+          - TA
+      - !!omap
+        - Fn::Equals:
+          - !!omap
+            - Ref: ProvidedInstanceProfileName
+          - ''
+  - IsInstanceProfileProvided: !!omap
+    - Fn::Not:
+      - !!omap
+        - Condition: IsNoInstanceProfileProvided
+  - TargetAllAutomation: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: TargetInstances
+      - '*'
+  - TargetAll: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: TargetInstances
+      - '*'
+  - PolicyAttachAllowed: !!omap
+    - Fn::Equals:
+      - !!omap
+        - Ref: IsPolicyAttachAllowed
+      - 'true'
+- Resources: !!omap
+  - RoleForAutomation: !!omap
+    - Type: AWS::IAM::Role
+    - Properties: !!omap
+      - AssumeRolePolicyDocument: !!omap
+        - Version: '2012-10-17'
+        - Statement:
+          - !!omap
+            - Effect: Allow
+            - Principal: !!omap
+              - Service:
+                - ssm.amazonaws.com
+            - Action:
+              - sts:AssumeRole
+      - Policies:
+        - !!omap
+          - PolicyDocument: !!omap
+            - Version: '2012-10-17'
+            - Statement:
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:ListRoles
+                  - config:DescribeConfigurationRecorders
+                  - compute-optimizer:GetEnrollmentStatus
+                  - support:DescribeTrustedAdvisorChecks
+                - Resource: '*'
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - ssm:UpdateServiceSetting
+                  - ssm:GetServiceSetting
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsitem/ssm-patchmanager
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsitem/EC2
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsdata/ExplorerOnboarded
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsdata/Association
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsdata/ComputeOptimizer
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsdata/ConfigCompliance
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsdata/OpsData-TrustedAdvisor
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - :ssm:*:*:servicesetting/ssm/opsdata/SupportCenterCase
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:CreateServiceLinkedRole
+                - Resource: !!omap
+                  - Fn::Join:
+                    - ''
+                    - - 'arn:'
+                      - !!omap
+                        - Ref: AWS::Partition
+                      - :iam::*:role/aws-service-role/ssm.
+                      - !!omap
+                        - Ref: AWS::URLSuffix
+                      - /AWSServiceRoleForAmazonSSM
+                - Condition: !!omap
+                  - StringEquals: !!omap
+                    - iam:AWSServiceName: ssm.amazonaws.com
+          - PolicyName: SSMQuickSetupEnableExplorerInlinePolicy
+        - !!omap
+          - PolicyDocument: !!omap
+            - Version: '2012-10-17'
+            - Statement:
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - ssm:GetAutomationExecution
+                  - ec2:DescribeIamInstanceProfileAssociations
+                  - ec2:DisassociateIamInstanceProfile
+                  - ec2:DescribeInstances
+                  - ssm:StartAutomationExecution
+                  - iam:GetInstanceProfile
+                  - iam:ListInstanceProfilesForRole
+                - Resource: '*'
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:AttachRolePolicy
+                - Resource:
+                  - !!omap
+                    - Fn::If:
+                      - PolicyAttachAllowed
+                      - '*'
+                      - !!omap
+                        - Fn::Join:
+                          - ''
+                          - - 'arn:'
+                            - !!omap
+                              - Ref: AWS::Partition
+                            - ':iam::'
+                            - !!omap
+                              - Ref: AWS::AccountId
+                            - :role/AmazonSSMRoleForInstancesQuickSetup
+                - Condition: !!omap
+                  - ArnEquals: !!omap
+                    - iam:PolicyARN:
+                      - !!omap
+                        - Fn::Join:
+                          - ''
+                          - - 'arn:'
+                            - !!omap
+                              - Ref: AWS::Partition
+                            - :iam::aws:policy/AmazonSSMManagedInstanceCore
+                      - !!omap
+                        - Fn::Join:
+                          - ''
+                          - - 'arn:'
+                            - !!omap
+                              - Ref: AWS::Partition
+                            - :iam::aws:policy/AmazonSSMPatchAssociation
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:AddRoleToInstanceProfile
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :instance-profile/AmazonSSMRoleForInstancesQuickSetup
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - ec2:AssociateIamInstanceProfile
+                - Resource: '*'
+                - Condition: !!omap
+                  - StringEquals: !!omap
+                    - ec2:NewInstanceProfile: !!omap
+                      - Fn::Join:
+                        - ''
+                        - - 'arn:'
+                          - !!omap
+                            - Ref: AWS::Partition
+                          - ':iam::'
+                          - !!omap
+                            - Ref: AWS::AccountId
+                          - :instance-profile/AmazonSSMRoleForInstancesQuickSetup
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:CreateInstanceProfile
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :instance-profile/AmazonSSMRoleForInstancesQuickSetup
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:GetRole
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :role/AmazonSSMRoleForInstancesQuickSetup
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :role/AWS-QuickSetup-HostMgmtRole-
+                        - !!omap
+                          - Ref: AWS::Region
+                        - '-'
+                        - !!omap
+                          - Ref: QSConfigurationId
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:PassRole
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :role/AmazonSSMRoleForInstancesQuickSetup
+                - Condition: !!omap
+                  - StringEquals: !!omap
+                    - iam:PassedToService:
+                      - ec2.amazonaws.com
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:PassRole
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :role/AWS-QuickSetup-HostMgmtRole-
+                        - !!omap
+                          - Ref: AWS::Region
+                        - '-'
+                        - !!omap
+                          - Ref: QSConfigurationId
+                - Condition: !!omap
+                  - StringEquals: !!omap
+                    - iam:PassedToService:
+                      - ssm.amazonaws.com
+              - !!omap
+                - Effect: Allow
+                - Action:
+                  - iam:CreateRole
+                - Resource:
+                  - !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'arn:'
+                        - !!omap
+                          - Ref: AWS::Partition
+                        - ':iam::'
+                        - !!omap
+                          - Ref: AWS::AccountId
+                        - :role/AmazonSSMRoleForInstancesQuickSetup
+          - PolicyName: !!omap
+            - Fn::Join:
+              - ''
+              - - AWS-QuickSetup-SSMHostMgmt-CreateAndAttachRoleInlinePolicy-
+                - !!omap
+                  - Ref: AWS::Region
+                - '-'
+                - !!omap
+                  - Ref: QSConfigurationId
+      - RoleName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-HostMgmtRole-
+            - !!omap
+              - Ref: AWS::Region
+            - '-'
+            - !!omap
+              - Ref: QSConfigurationId
+  - CreateAndAttachIAMToInstance: !!omap
+    - Type: AWS::SSM::Document
+    - Properties: !!omap
+      - Content: !!omap
+        - description: Composite document for Quick Setup Managing Instances association.
+            This document ensures IAM role for instance profile is created in account
+            with all required policies
+        - schemaVersion: '0.3'
+        - assumeRole: '{{AutomationAssumeRole}}'
+        - parameters: !!omap
+          - AutomationAssumeRole: !!omap
+            - type: String
+          - InstanceId: !!omap
+            - type: String
+          - IsPolicyAttachAllowed: !!omap
+            - type: String
+        - mainSteps:
+          - !!omap
+            - name: getExistingRoleName
+            - action: aws:executeScript
+            - inputs: !!omap
+              - Runtime: python3.6
+              - Handler: getInstanceProfileName
+              - InputPayload: !!omap
+                - InstanceId: '{{InstanceId}}'
+              - Script: "import boto3\n\ndef getInstanceProfileName(events, context):\n
+                  \   ec2_client = boto3.client(\"ec2\")\n    response = ec2_client.describe_instances(InstanceIds=[events[\"InstanceId\"]])\n
+                  \   if 'IamInstanceProfile' in response['Reservations'][0]['Instances'][0]:\n
+                  \       return {'RoleName': response['Reservations'][0]['Instances'][0]['IamInstanceProfile']['Arn'].split('instance-profile/')[1]}\n
+                  \   return {'RoleName': 'NoRoleFound'}"
+            - outputs:
+              - !!omap
+                - Name: existingInstanceProfileRoleName
+                - Selector: $.Payload.RoleName
+                - Type: String
+            - nextStep: branchIfProfileExists
+          - !!omap
+            - name: branchIfProfileExists
+            - action: aws:branch
+            - inputs: !!omap
+              - Choices:
+                - !!omap
+                  - NextStep: createRoleIfNotExists
+                  - Variable: '{{getExistingRoleName.existingInstanceProfileRoleName}}'
+                  - StringEquals: NoRoleFound
+              - Default: checkIfPolicyAttachAllowed
+          - !!omap
+            - name: checkIfPolicyAttachAllowed
+            - action: aws:branch
+            - inputs: !!omap
+              - Choices:
+                - !!omap
+                  - NextStep: getRoleFromInstanceProfile
+                  - Variable: '{{IsPolicyAttachAllowed}}'
+                  - StringEquals: 'true'
+              - Default: createRoleIfNotExists
+          - !!omap
+            - name: getRoleFromInstanceProfile
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: GetInstanceProfile
+              - InstanceProfileName: '{{getExistingRoleName.existingInstanceProfileRoleName}}'
+            - outputs:
+              - !!omap
+                - Name: existingRoleName
+                - Selector: $.InstanceProfile.Roles[0].RoleName
+                - Type: String
+            - nextStep: attachAmazonSSMManagedInstanceCoreToExistingRole
+          - !!omap
+            - name: attachAmazonSSMManagedInstanceCoreToExistingRole
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: AttachRolePolicy
+              - RoleName: '{{getRoleFromInstanceProfile.existingRoleName}}'
+              - PolicyArn: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+            - nextStep: attachAmazonSSMPatchAssociationToExistingRole
+          - !!omap
+            - name: attachAmazonSSMPatchAssociationToExistingRole
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: AttachRolePolicy
+              - RoleName: '{{getRoleFromInstanceProfile.existingRoleName}}'
+              - PolicyArn: arn:aws:iam::aws:policy/AmazonSSMPatchAssociation
+            - isEnd: true
+          - !!omap
+            - name: createRoleIfNotExists
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: CreateRole
+              - Path: /
+              - RoleName: AmazonSSMRoleForInstancesQuickSetup
+              - AssumeRolePolicyDocument: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
+              - Description: EC2 role for SSM for Quick-Setup
+            - description: Create AmazonSSMRoleForInstancesQuickSetup Role For SSM
+                Quick Setup
+            - onFailure: Continue
+            - nextStep: assertRoleForInstanceProfileExists
+          - !!omap
+            - name: assertRoleForInstanceProfileExists
+            - action: aws:assertAwsResourceProperty
+            - inputs: !!omap
+              - Service: iam
+              - Api: GetRole
+              - PropertySelector: $.Role.RoleName
+              - DesiredValues:
+                - AmazonSSMRoleForInstancesQuickSetup
+              - RoleName: AmazonSSMRoleForInstancesQuickSetup
+            - nextStep: attachAmazonSSMManagedInstanceCoreToRole
+          - !!omap
+            - name: attachAmazonSSMManagedInstanceCoreToRole
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: AttachRolePolicy
+              - RoleName: AmazonSSMRoleForInstancesQuickSetup
+              - PolicyArn: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+            - nextStep: attachAmazonSSMPatchAssociationToRole
+          - !!omap
+            - name: attachAmazonSSMPatchAssociationToRole
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: AttachRolePolicy
+              - RoleName: AmazonSSMRoleForInstancesQuickSetup
+              - PolicyArn: arn:aws:iam::aws:policy/AmazonSSMPatchAssociation
+            - nextStep: createInstanceProfileIfNotExists
+          - !!omap
+            - name: createInstanceProfileIfNotExists
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - InstanceProfileName: AmazonSSMRoleForInstancesQuickSetup
+              - Service: iam
+              - Api: CreateInstanceProfile
+            - onFailure: Continue
+            - nextStep: addRoleToInstanceProfile
+          - !!omap
+            - name: addRoleToInstanceProfile
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - InstanceProfileName: AmazonSSMRoleForInstancesQuickSetup
+              - RoleName: AmazonSSMRoleForInstancesQuickSetup
+              - Service: iam
+              - Api: AddRoleToInstanceProfile
+            - onFailure: Continue
+            - nextStep: executeAttachIAMToInstance
+          - !!omap
+            - name: executeAttachIAMToInstance
+            - action: aws:executeAutomation
+            - maxAttempts: 10
+            - timeoutSeconds: 60
+            - inputs: !!omap
+              - DocumentName: AWS-AttachIAMToInstance
+              - RuntimeParameters: !!omap
+                - RoleName: AmazonSSMRoleForInstancesQuickSetup
+                - ForceReplace: false
+                - AutomationAssumeRole: '{{ AutomationAssumeRole }}'
+                - InstanceId: '{{ InstanceId }}'
+            - isEnd: true
+      - DocumentType: Automation
+      - Name: !!omap
+        - Fn::Sub: AWSQuickSetup-CreateAndAttachIAMToInstance-${QSConfigurationId}
+      - TargetType: /AWS::EC2::Instance
+  - UpdateExistingInstanceProfile: !!omap
+    - Type: AWS::SSM::Document
+    - Properties: !!omap
+      - Content: !!omap
+        - description: Composite document for Quick Setup Managing Instances association.
+            This document updates the user provided instance profile with roles and
+            policies
+        - schemaVersion: '0.3'
+        - assumeRole: '{{AutomationAssumeRole}}'
+        - parameters: !!omap
+          - AutomationAssumeRole: !!omap
+            - type: String
+          - InstanceId: !!omap
+            - type: String
+          - InstanceProfile: !!omap
+            - type: String
+        - mainSteps:
+          - !!omap
+            - name: getRoleFromInstanceProfile
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: GetInstanceProfile
+              - InstanceProfileName: '{{InstanceProfile}}'
+            - outputs:
+              - !!omap
+                - Name: existingRoleName
+                - Selector: $.InstanceProfile.Roles[0].RoleName
+                - Type: String
+            - nextStep: attachAmazonSSMManagedInstanceCoreToExistingRole
+          - !!omap
+            - name: attachAmazonSSMManagedInstanceCoreToExistingRole
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: AttachRolePolicy
+              - RoleName: '{{getRoleFromInstanceProfile.existingRoleName}}'
+              - PolicyArn: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+            - nextStep: attachAmazonSSMPatchAssociationToExistingRole
+          - !!omap
+            - name: attachAmazonSSMPatchAssociationToExistingRole
+            - action: aws:executeAwsApi
+            - inputs: !!omap
+              - Service: iam
+              - Api: AttachRolePolicy
+              - RoleName: '{{getRoleFromInstanceProfile.existingRoleName}}'
+              - PolicyArn: arn:aws:iam::aws:policy/AmazonSSMPatchAssociation
+            - isEnd: true
+      - DocumentType: Automation
+      - Name: !!omap
+        - Fn::Sub: AWSQuickSetup-UpdateExistingInstanceProfile-${QSConfigurationId}
+      - TargetType: /AWS::EC2::Instance
+  - SystemAssociationForManagingInstances: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: !!omap
+        - Ref: CreateAndAttachIAMToInstance
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-AttachIAMToInstance-
+            - !!omap
+              - Ref: QSConfigurationId
+      - Parameters: !!omap
+        - AutomationAssumeRole:
+          - !!omap
+            - Fn::If:
+              - IsNoAutomationAssumeRoleProvided
+              - !!omap
+                - Fn::GetAtt:
+                  - RoleForAutomation
+                  - Arn
+              - !!omap
+                - Ref: ProvidedAssumeRoleArn
+        - IsPolicyAttachAllowed:
+          - !!omap
+            - Ref: IsPolicyAttachAllowed
+      - AutomationTargetParameterName: InstanceId
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: ResourceGroup
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: ParameterValues
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+      - ScheduleExpression: rate(30 days)
+    - Condition: IsNoInstanceProfileProvided
+  - SystemAssociationForUpdateManagingInstances: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: !!omap
+        - Ref: UpdateExistingInstanceProfile
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-UpdateIAMForInstanceMgmt-
+            - !!omap
+              - Ref: QSConfigurationId
+      - Parameters: !!omap
+        - AutomationAssumeRole:
+          - !!omap
+            - Fn::If:
+              - IsNoAutomationAssumeRoleProvided
+              - !!omap
+                - Fn::GetAtt:
+                  - RoleForAutomation
+                  - Arn
+              - !!omap
+                - Ref: ProvidedAssumeRoleArn
+        - InstanceProfile:
+          - !!omap
+            - Ref: ProvidedInstanceProfileName
+      - AutomationTargetParameterName: InstanceId
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: ResourceGroup
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: ParameterValues
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+      - ScheduleExpression: rate(30 days)
+    - Condition: IsInstanceProfileProvided
+  - SystemAssociationForEnablingExplorer: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: AWS-EnableExplorer
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-EnableExplorer-
+            - !!omap
+              - Ref: QSConfigurationId
+      - Parameters: !!omap
+        - AutomationAssumeRole:
+          - !!omap
+            - Fn::If:
+              - IsNoAutomationAssumeRoleProvided
+              - !!omap
+                - Fn::GetAtt:
+                  - RoleForAutomation
+                  - Arn
+              - !!omap
+                - Ref: ProvidedAssumeRoleArn
+    - Condition: AtLeastOneAssociationCreated
+  - SystemAssociationForSsmAgentUpdate: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: AWS-UpdateSSMAgent
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-UpdateSSMAgent-
+            - !!omap
+              - Ref: QSConfigurationId
+      - ScheduleExpression: rate(14 days)
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: resource-groups:Name
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+    - Condition: CreateUpdateSsmAgentAssociation
+  - SystemAssociationForInventoryCollection: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: AWS-GatherSoftwareInventory
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-CollectInventory-
+            - !!omap
+              - Ref: QSConfigurationId
+      - Parameters: !!omap
+        - applications:
+          - Enabled
+        - awsComponents:
+          - Enabled
+        - networkConfig:
+          - Enabled
+        - instanceDetailedInformation:
+          - Enabled
+        - windowsUpdates:
+          - Enabled
+        - services:
+          - Enabled
+        - windowsRoles:
+          - Enabled
+        - customInventory:
+          - Enabled
+      - ScheduleExpression: rate(30 minutes)
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: resource-groups:Name
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+    - Condition: CreateCollectInventoryAssociation
+  - SystemAssociationForScanningPatches: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: AWS-RunPatchBaselineAssociation
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-ScanForPatches-
+            - !!omap
+              - Ref: QSConfigurationId
+      - Parameters: !!omap
+        - Operation:
+          - Scan
+      - ScheduleExpression: rate(1 day)
+      - SyncCompliance: MANUAL
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: resource-groups:Name
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+    - Condition: CreateScanInstancesAssociation
+  - InstallAndManageCloudWatchDocument: !!omap
+    - Type: AWS::SSM::Document
+    - Properties: !!omap
+      - Content: !!omap
+        - schemaVersion: '2.2'
+        - description: The AWS-InstallAndManageCloudWatch command document installs
+            the Amazon CloudWatch agent and manages the configuration of the agent
+            for Amazon EC2 instances.
+        - mainSteps:
+          - !!omap
+            - action: aws:runDocument
+            - name: installCWAgent
+            - inputs: !!omap
+              - documentType: SSMDocument
+              - documentPath: AWS-ConfigureAWSPackage
+              - documentParameters: !!omap
+                - action: Install
+                - name: AmazonCloudWatchAgent
+          - !!omap
+            - action: aws:runDocument
+            - name: manageCWAgent
+            - inputs: !!omap
+              - documentType: SSMDocument
+              - documentPath: AmazonCloudWatch-ManageAgent
+              - documentParameters: !!omap
+                - action: configure
+                - mode: ec2
+                - optionalConfigurationSource: default
+                - optionalRestart: yes
+      - DocumentType: Command
+      - Name: !!omap
+        - Fn::Join:
+          - ''
+          - - AWSQuickSetup-InstallAndManageCloudWatchDocument-
+            - !!omap
+              - Ref: QSConfigurationId
+    - Condition: CreateInstallAndManageCloudWatchAgentAssociation
+  - SystemAssociationForInstallAndConfigureCloudWatchAgent: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: !!omap
+        - Ref: InstallAndManageCloudWatchDocument
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-ManageCloudWatchAgent-
+            - !!omap
+              - Ref: QSConfigurationId
+      - ScheduleExpression: !!omap
+        - Ref: AWS::NoValue
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: resource-groups:Name
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+    - Condition: CreateInstallAndManageCloudWatchAgentAssociation
+  - UpdateCloudWatchDocument: !!omap
+    - Type: AWS::SSM::Document
+    - Properties: !!omap
+      - Content: !!omap
+        - schemaVersion: '2.2'
+        - description: A composite document for updating CloudWatch agent.
+        - mainSteps:
+          - !!omap
+            - precondition: !!omap
+              - StringEquals:
+                - platformType
+                - Linux
+            - action: aws:runShellScript
+            - name: first
+            - inputs: !!omap
+              - runCommand:
+                - sleep 1800
+          - !!omap
+            - precondition: !!omap
+              - StringEquals:
+                - platformType
+                - Windows
+            - action: aws:runPowerShellScript
+            - name: second
+            - inputs: !!omap
+              - runCommand:
+                - Start-Sleep -Seconds 1800
+          - !!omap
+            - action: aws:runDocument
+            - name: installCWAgent
+            - inputs: !!omap
+              - documentType: SSMDocument
+              - documentPath: AWS-ConfigureAWSPackage
+              - documentParameters: '{"action":"Install","name" : "AmazonCloudWatchAgent"}'
+      - DocumentType: Command
+      - Name: !!omap
+        - Fn::Join:
+          - ''
+          - - UpdateCloudWatchDocument-
+            - !!omap
+              - Ref: QSConfigurationId
+    - Condition: UpdateCloudWatchAgentAssociation
+  - SystemAssociationForUpdateCloudWatchAgent: !!omap
+    - Type: AWS::SSM::Association
+    - Properties: !!omap
+      - Name: !!omap
+        - Ref: UpdateCloudWatchDocument
+      - AssociationName: !!omap
+        - Fn::Join:
+          - ''
+          - - AWS-QuickSetup-SSMHostMgmt-UpdateCloudWatchAgent-
+            - !!omap
+              - Ref: QSConfigurationId
+      - ScheduleExpression: rate(30 days)
+      - Targets: !!omap
+        - Fn::If:
+          - IsOrgQuickSetup
+          - - !!omap
+              - Key: InstanceIds
+              - Values:
+                - '*'
+          - !!omap
+            - Fn::If:
+              - IsTagKeyAndValueTargeted
+              - - !!omap
+                  - Key: !!omap
+                    - Fn::Join:
+                      - ''
+                      - - 'tag:'
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - Values:
+                    - !!omap
+                      - Ref: TargetTagValue
+              - !!omap
+                - Fn::If:
+                  - IsTagKeyOnlyTargeted
+                  - - !!omap
+                      - Key: tag-key
+                      - Values:
+                        - !!omap
+                          - Ref: TargetTagKey
+                  - !!omap
+                    - Fn::If:
+                      - IsResourceGroupTargeted
+                      - - !!omap
+                          - Key: resource-groups:Name
+                          - Values:
+                            - !!omap
+                              - Ref: ResourceGroupName
+                      - !!omap
+                        - Fn::If:
+                          - TargetAll
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values:
+                                - '*'
+                          - - !!omap
+                              - Key: InstanceIds
+                              - Values: !!omap
+                                - Fn::Split:
+                                  - ','
+                                  - !!omap
+                                    - Ref: TargetInstances
+    - Condition: UpdateCloudWatchAgentAssociation

@@ -1,0 +1,100 @@
+Description: Lambda function for Scanning email for AI content
+
+###############################################################################
+Parameters:
+###############################################################################
+
+  pFunctionName:
+    Description: Name of the Lambda function
+    Type: String
+    Default: detect-ai-prod
+
+  pEnvName:
+    Description: Environment (test/prod)
+    Type: String
+    Default: prod
+
+###############################################################################
+Resources:
+###############################################################################
+
+  ## Lambda Function
+
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref pFunctionName
+      Role: !GetAtt FunctionExecutionRole.Arn
+      Timeout: 30
+      Handler: index.handler
+      Runtime: nodejs20.x
+      Environment:
+        Variables:
+          ENV_NAME: !Ref pEnvName
+          ORIGINALITYAI_API_KEY: !Sub "{{resolve:ssm:/${pEnvName}/originality.ai/apikey}}"
+      Code:
+        ZipFile: |
+          exports.handler = async (event) => {
+              const response = {
+                  statusCode: 200,
+                  body: JSON.stringify('UPDATEME via GitHub Action!'),
+              };
+              return response;
+          };
+
+  FunctionExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+              - lambda.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Scan
+                Resource:
+                  - !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${pEnvName}.*
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                  - ssm:GetParametersByPath
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${pEnvName}/originality.ai/apikey
+
+  InvokeFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+              - apigateway.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      Policies:
+        - PolicyName: invokelambdaproxypolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt LambdaFunction.Arn

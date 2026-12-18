@@ -1,0 +1,61 @@
+# AWS credentials and config
+.aws/
+aws.credentials
+*.pem
+*.key
+*.pub
+
+# AWS CLI and SAM
+.aws-sam/
+samconfig.toml
+packaged-*.yaml
+packaged-*.yml
+
+# CloudFormation build artifacts
+*.tmp
+*.log
+*.zip
+coverage/
+dist/
+build/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS generated files
+Thumbs.db
+desktop.ini
+
+# Node.js / Lambda dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+package-lock.json
+
+# Python / Lambda dependencies
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+*.pyc
+
+# Terraform (if mixed repo)
+.terraform/
+terraform.tfstate*
+*.tfvars
+
+# Tags / ctags
+tags
+.TAGS

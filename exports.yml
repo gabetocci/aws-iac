@@ -1,0 +1,47 @@
+
+###############################################################################
+Description: Template for Cloudformation Exports
+###############################################################################
+
+###############################################################################
+Parameters:
+###############################################################################
+
+#  pCloudFormationBucketName:
+#    Description: The name of the bucket to contain CloudFormation templates
+#    Type: String
+#    Default: gabetocci-cf-templates
+
+  pSlackHttpEndpoint:
+    Description: The slack endpoint
+    Type: String
+    Default: https://gabetocci.slack.com/abcd1234
+
+###############################################################################
+Outputs:
+###############################################################################
+
+  SlackHttpEndpointExport:
+    Description: The slack HTTP endpoint
+    Export:
+      Name: SlackHttpEndpointExport
+    Value: !Ref pSlackHttpEndpoint
+
+###############################################################################
+Resources:
+###############################################################################
+
+  # a resource definition is required for validation
+  # define a resource that will never be created
+  NonResource:
+    Type: Custom::NonResource
+    Condition: Never
+Conditions:
+  Never:
+    !Equals ['A','B']
+
+#  CloudFormationS3Bucket:
+#    Type: 'AWS::S3::Bucket'
+#    DeletionPolicy: Retain
+#    Properties:
+#      BucketName: !Ref pCloudFormationBucketName

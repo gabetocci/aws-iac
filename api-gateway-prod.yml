@@ -1,0 +1,151 @@
+---
+Description: REST API Gateway - PROD
+
+## after changes you must deploy via 
+# aws apigateway create-deployment \
+#  --rest-api-id pkfras2m88 \
+#  --stage-name v1 \
+#  --description "Post-Change ReDeployment"
+
+###############################################################################
+Parameters:
+###############################################################################
+
+  pLambdaFunctionName:
+    Type: String
+    Description: Name of the Lambda function
+    Default: detect-ai-prod
+
+  pDomainName:
+    Description: Name of API Domain
+    Type: String
+    Default: api.gabrieltocci.com
+
+  pContextPath:
+    Description: Contect Path in URL
+    Type: String
+    Default: detect-ai
+
+  pR53Zone:
+    Description: Public Route53 Zone
+    Type: String
+    Default: ZYXK7JDK7RIVO
+
+  pAcmCertificateId:
+    Description: Certificate Id
+    Type: String
+    Default: 471c5fa5-db8f-4de3-b20d-2d675a2924be
+
+###############################################################################
+Resources:
+###############################################################################
+
+  # REST API Gateway
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: REST-ApiGW-Prod
+      Description: !Sub REST API for ${pDomainName}
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  # Api Domain Name
+  DomainName:
+    Type: AWS::ApiGateway::DomainName
+    Properties:
+      DomainName: !Ref pDomainName
+      EndpointConfiguration:
+        Types: 
+          - REGIONAL
+      RegionalCertificateArn: !Sub arn:${AWS::Partition}:acm:${AWS::Region}:${AWS::AccountId}:certificate/${pAcmCertificateId}
+      SecurityPolicy: TLS_1_2
+
+  # DNS
+  RecordSetApi:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref pR53Zone
+      Name: !Ref pDomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt DomainName.RegionalDomainName
+        HostedZoneId: !GetAtt DomainName.RegionalHostedZoneId
+
+  # /detect-ai Resource
+  DetectAIResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: !Ref pContextPath
+
+  # OPTIONS Method on /detect-ai Resource
+  DetectAIOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      AuthorizationType: NONE
+      HttpMethod: OPTIONS
+      ResourceId: !Ref DetectAIResource
+      RestApiId: !Ref RestApi
+      Integration:
+        Type: MOCK
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+              method.response.header.Access-Control-Allow-Methods: "'OPTIONS,POST'"
+            ResponseTemplates:
+              application/json: '{}'
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Origin: true
+            method.response.header.Access-Control-Allow-Methods: true
+
+  # POST Method on /detect-ai Resource
+  DetectAIPostMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref DetectAIResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${pLambdaFunctionName}/invocations
+        IntegrationResponses:
+          - StatusCode: 200
+
+  # Lambda Permission for API Gateway
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${pLambdaFunctionName}
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/*
+
+  # domain/path mapping
+  # removes Stage:/v1 from context path
+  BasePathMapping:
+    DependsOn: ApiDeployment
+    Type: AWS::ApiGateway::BasePathMapping
+    Properties:
+      DomainName: !Ref pDomainName
+      RestApiId: !Ref RestApi
+      Stage: v1
+
+  # API Gateway Deployment (Creates AWS::ApiGateway::Stage)
+  ApiDeployment:
+    DependsOn: DetectAIPostMethod
+    Type: AWS::ApiGateway::Deployment
+    Description: "Deployment $(date +%s)" # forces change and thus new deployment
+    Properties:
+      RestApiId: !Ref RestApi
+      StageName: v1

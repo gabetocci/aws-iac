@@ -1,0 +1,106 @@
+---
+Description: OpenID Connector for deployment from GitHub Actions to AWS
+
+###############################################################################
+Parameters:
+###############################################################################
+
+  pGitHubOrg:
+    Description: Name of GitHub organization/user (case sensitive)
+    Type: String
+    Default: gabetocci
+  pRepositoryName:
+    Description: Name of GitHub repository (case sensitive)
+    Type: String
+    Default: ai-detector
+  pGitHubThumbprint:
+    Description: Odic Thumbprint for GitHub
+    Type: String
+    Default: d89e3bd43d5d909b47a18977aa9d5ce36cee184c 
+
+  S3BucketName:
+    Type: String
+    Description: The full frontend S3 Bucket
+    Default: ai-detector.gabrieltocci.com
+
+  # permissions
+    ## Default: aws-deploy-prod > detect-ai-prod && S3
+    ## Default: aws-deploy-test > detect-ai-test
+
+###############################################################################
+Resources:
+###############################################################################
+
+  OIDCProviderGitHub:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: 
+        - sts.amazonaws.com
+      ThumbprintList:
+        - !Ref pGitHubThumbprint
+
+  IAMRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub github-deploy-${pRepositoryName}-aws-deploy-prod
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub: !Sub repo:${pGitHubOrg}/${pRepositoryName}:ref:refs/heads/aws-deploy-prod
+      Policies:
+        - PolicyName: GithubActionsPermissions
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:UpdateFunctionCode
+                Resource:
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:detect-ai-prod
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub arn:${AWS::Partition}:s3:::${S3BucketName}
+                  - !Sub arn:${AWS::Partition}:s3:::${S3BucketName}/*
+              - Effect: Allow
+                Action:
+                  - cloudfront:CreateInvalidation
+                Resource: 
+                  - !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/EY5YF955Q9YUA
+
+  IAMRoleTest:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub github-deploy-${pRepositoryName}-aws-deploy-test
+      AssumeRolePolicyDocument:
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+              StringLike:
+                token.actions.githubusercontent.com:sub: !Sub repo:${pGitHubOrg}/${pRepositoryName}:ref:refs/heads/aws-deploy-test
+      Policies:
+        - PolicyName: GithubActionsPermissions
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:UpdateFunctionCode
+                Resource:
+                  - !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:detect-ai-test

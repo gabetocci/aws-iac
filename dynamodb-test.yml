@@ -1,0 +1,43 @@
+---
+Description: DynamoDB tables for storing JSON objects from Lambda
+
+###############################################################################
+# Parameters:
+###############################################################################
+
+
+###############################################################################
+Resources:
+###############################################################################
+
+  DynamoDBTableUsers:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: test.users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+  DynamoDBTableEmail:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: test.email
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+
+###############################################################################
+# Outputs:
+###############################################################################
+
+#  EmailTableArn:
+#    Description: ARN of the Email DynamoDB Table
+#    Value: !GetAtt DynamoDBTableEmail.Arn

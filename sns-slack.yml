@@ -1,0 +1,35 @@
+
+###############################################################################
+Description: SNS Topic and Subscription for Slack
+###############################################################################
+
+###############################################################################
+# Parameters:
+###############################################################################
+
+###############################################################################
+# Outputs:
+###############################################################################
+
+###############################################################################
+Resources:
+###############################################################################
+
+  SlackAlertsSNSTopic:
+    Type: 'AWS::SNS::Topic'
+
+  SlackSNSSubscription:
+    Type: 'AWS::SNS::Subscription'
+    Properties:
+      TopicArn: !Ref SlackAlertsSNSTopic
+      Endpoint: !ImportValue SlackHttpEndpointExport
+      Protocol: https
+      DeliveryPolicy:
+        healthyRetryPolicy:
+          numRetries: 20
+          minDelayTarget: 10
+          maxDelayTarget: 30
+          numMinDelayRetries: 3
+          numMaxDelayRetries: 17
+          numNoDelayRetries: 0
+          backoffFunction: exponential
