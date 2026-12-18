@@ -1,0 +1,103 @@
+---
+Description: EC2 Linux Instance Template
+
+###########################################################################
+Parameters:
+###########################################################################
+
+  pInstanceName:
+    Type: String
+    Default: bar
+
+  pInstanceSize:
+    Type: String
+    Default: t3a.large # r5a.2xlarge
+
+  pLatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.12-x86_64
+
+  pVpc:
+    Type: String
+    Default: vpc-0b82273975b68acfd
+
+  pSubnet:
+    Type: String
+    Default: subnet-04c401b6c7c57a478
+
+###########################################################################
+Resources:
+###########################################################################
+
+  EC2Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref pLatestAmiId
+      InstanceType: t3.small
+      SubnetId: !Ref pSubnet
+      IamInstanceProfile: 
+        Ref: EC2InstanceProfileSSM
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 200
+            DeleteOnTermination: true
+            Encrypted: true
+      PropagateTagsToVolumeOnCreation: true
+      SecurityGroupIds:
+        - Fn::GetAtt:
+            - EC2InstanceSG
+            - GroupId
+      Tags:
+        - Key: Name
+          Value: !Ref pInstanceName
+      UserData:
+        Fn::Base64: !Sub |
+            #!/bin/bash
+            echo $SHELL
+
+
+  EC2InstanceSG:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Security group for ${pInstanceName}
+      GroupName: !Sub ${pInstanceName}-sg
+      VpcId: !Ref pVpc
+      SecurityGroupEgress:
+        - CidrIp: 0.0.0.0/0
+          Description: Allow all outbound traffic
+          IpProtocol: "-1"
+      SecurityGroupIngress:
+        - CidrIp: 0.0.0.0/0
+          Description: Allow all inbound traffic
+          IpProtocol: "-1"
+      Tags:
+        - Key: Name
+          Value: !Sub ${pInstanceName}-sg
+
+  EC2InstanceProfileSSM: 
+    Type: AWS::IAM::InstanceProfile
+    Properties: 
+      Path: /
+      Roles: 
+        - !Ref EC2InstanceRoleSSM
+
+  EC2InstanceRoleSSM: 
+    Type: AWS::IAM::Role
+    Properties: 
+      AssumeRolePolicyDocument: 
+        Version: 2012-10-17
+        Statement: 
+          - 
+            Effect: Allow
+            Principal: 
+              Service: 
+                - ec2.amazonaws.com
+            Action: 
+              - sts:AssumeRole
+      Path: /
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/CloudWatchAgentServerPolicy
+

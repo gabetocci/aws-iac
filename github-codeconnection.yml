@@ -38,6 +38,8 @@ Outputs:
   ConnectionArn:
     Description: ARN of the CodeConnections connection
     Value: !GetAtt GitHubConnection.ConnectionArn
+    Export:
+      Name: GitHubConnectionArn
 
   ConnectionStatus:
     Description: Status of the connection (PENDING until authorized in console)

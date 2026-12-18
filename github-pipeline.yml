@@ -1,0 +1,195 @@
+---
+Description: CodePipeline that deploys CloudFormation from GitHub via CodeConnections
+
+###############################################################################
+Parameters:
+###############################################################################
+
+  pPipelineName:
+    Description: Name of the pipeline
+    Type: String
+    Default: aws-iac-pipeline
+
+  pGitHubOrg:
+    Description: GitHub organization or user that owns the repository
+    Type: String
+    Default: gabetocci
+
+  pRepositoryName:
+    Description: GitHub repository name
+    Type: String
+    Default: aws-iac
+
+  pBranchName:
+    Description: GitHub branch to watch
+    Type: String
+    Default: main
+
+  pTargetStackName:
+    Description: Name of the CloudFormation stack to create/update (must be supplied)
+    Type: String
+
+  pConnectionArn:
+    Description: ARN of an existing AWS CodeConnections connection (must be supplied)
+    Type: String
+    Default: arn:aws:codeconnections:us-east-1:012679571339:connection/fd28ad78-17a8-45c4-b9dd-96f55930c443
+
+  pCapabilities:
+    Description: Comma-separated CloudFormation capabilities
+    Type: String
+    Default: CAPABILITY_IAM,CAPABILITY_NAMED_IAM
+
+###############################################################################
+Resources:
+###############################################################################
+
+  # Artifact bucket for pipeline stages
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub ${pPipelineName}-artifacts-${AWS::AccountId}-${AWS::Region}
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # Service role used by CloudFormation to deploy the target stack.
+  # For production, scope this policy instead of using AdministratorAccess.
+  CFNServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${pPipelineName}-cfn-service-role
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudformation.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AdministratorAccess
+
+  # Role assumed by CodePipeline
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${pPipelineName}-role
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codepipeline.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: PipelinePolicy
+          PolicyDocument:
+            Version: 2012-10-17
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:GetBucketVersioning
+                  - s3:PutObject
+                Resource:
+                  - !GetAtt ArtifactBucket.Arn
+                  - !Sub ${ArtifactBucket.Arn}/*
+              - Effect: Allow
+                Action:
+                  - codestar-connections:UseConnection
+                  - codestar-connections:GetConnection
+                Resource: !Ref pConnectionArn
+              - Effect: Allow
+                Action:
+                  - cloudformation:CreateStack
+                  - cloudformation:DeleteStack
+                  - cloudformation:DescribeStacks
+                  - cloudformation:UpdateStack
+                  - cloudformation:CreateChangeSet
+                  - cloudformation:DeleteChangeSet
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:SetStackPolicy
+                  - cloudformation:ValidateTemplate
+                  - cloudformation:GetTemplate
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - iam:PassRole
+                Resource: !GetAtt CFNServiceRole.Arn
+
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Ref pPipelineName
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore:
+        Type: S3
+        Location: !Ref ArtifactBucket
+      RestartExecutionOnUpdate: false
+      PipelineType: V2
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: GitHubSource
+              ActionTypeId:
+                Category: Source
+                Owner: ThirdParty
+                Provider: CodeStarSourceConnection
+                Version: "1"
+              Configuration:
+                ConnectionArn: !Ref pConnectionArn
+                FullRepositoryId: !Sub ${pGitHubOrg}/${pRepositoryName}
+                BranchName: !Ref pBranchName
+                OutputArtifactFormat: CODE_ZIP
+              OutputArtifacts:
+                - Name: SourceArtifact
+              RunOrder: 1
+
+        - Name: Deploy
+          Actions:
+            - Name: CreateChangeSet
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              InputArtifacts:
+                - Name: SourceArtifact
+              Configuration:
+                ActionMode: CHANGE_SET_REPLACE
+                StackName: !Ref pTargetStackName
+                ChangeSetName: GitHubPipelineChangeSet
+                Capabilities: !Ref pCapabilities
+                TemplatePath: !Sub SourceArtifact::${pTargetStackName}.yml
+                RoleArn: !GetAtt CFNServiceRole.Arn
+              RunOrder: 1
+            - Name: ExecuteChangeSet
+              ActionTypeId:
+                Category: Deploy
+                Owner: AWS
+                Provider: CloudFormation
+                Version: "1"
+              Configuration:
+                ActionMode: CHANGE_SET_EXECUTE
+                StackName: !Ref pTargetStackName
+                ChangeSetName: GitHubPipelineChangeSet
+              RunOrder: 2
+
+###############################################################################
+Outputs:
+###############################################################################
+
+  PipelineName:
+    Description: Name of the CodePipeline
+    Value: !Ref Pipeline
+
+  PipelineUrl:
+    Description: Console URL for the pipeline
+    Value: !Sub https://${AWS::Region}.console.aws.amazon.com/codesuite/codepipeline/pipelines/${Pipeline}/view
