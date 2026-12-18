@@ -41,7 +41,7 @@ Resources:
         - DeviceName: /dev/xvda
           Ebs:
             VolumeType: gp3
-            VolumeSize: 200
+            VolumeSize: 300
             DeleteOnTermination: true
             Encrypted: true
       PropagateTagsToVolumeOnCreation: true
