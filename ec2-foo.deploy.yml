@@ -1,0 +1,3 @@
+template-file-path: ec2-foo.yml
+parameters: {}
+tags: {}
