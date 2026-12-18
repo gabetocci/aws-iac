@@ -7,11 +7,11 @@ Parameters:
 
   pInstanceName:
     Type: String
-    Default: foo
+    Default: alice
 
   pInstanceSize:
     Type: String
-    Default: t3a.large # r5a.2xlarge
+    Default: t3a.large
 
   pLatestAmiId:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
@@ -41,7 +41,7 @@ Resources:
         - DeviceName: /dev/xvda
           Ebs:
             VolumeType: gp3
-            VolumeSize: 300
+            VolumeSize: 80
             DeleteOnTermination: true
             Encrypted: true
       PropagateTagsToVolumeOnCreation: true

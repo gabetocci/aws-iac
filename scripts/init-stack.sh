@@ -16,7 +16,8 @@ ARG="$1"
 TEMPLATE_FILE="${ARG}.yml"
 DEPLOY_FILE="${ARG}.deploy.yml"
 
-# Create the CloudFormation template skeleton if it does not exist
+echo "Create the CloudFormation template skeleton if it does not exist"
+
 if [ -f "$TEMPLATE_FILE" ]; then
   echo "Template already exists: $TEMPLATE_FILE"
 else
@@ -44,17 +45,17 @@ EOF
 
 echo "Created deploy config: $DEPLOY_FILE"
 
-echo "Deploying the GitHub-sync pipeline for this stack"
-
 aws cloudformation deploy \
-  --stack-name "github-pipeline-${ARG}" \
-  --template-file github-pipeline.yml \
+  --stack-name "${ARG}" \
+  --template-file ${ARG}.yml \
   --parameter-overrides \
     pPipelineName="aws-iac-pipeline-${ARG}" \
     pGitHubOrg=gabetocci \
     pRepositoryName=aws-iac \
     pBranchName=main \
-    pTemplateFile="${ARG}" \
+    pTemplateFile="${ARG}".yml \
     pTargetStackName="${ARG}" \
     pConnectionArn="arn:aws:codeconnections:us-east-1:012679571339:connection/8a9929ae-5620-4940-917a-f58c02856258" \
-  --capabilities CAPABILITY_IAM
+  --capabilities CAPABILITY_NAMED_IAM
+
+echo "Stack created with GitHub-sync pipeline"

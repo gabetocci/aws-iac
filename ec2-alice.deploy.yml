@@ -1,0 +1,3 @@
+template-file-path: ec2-alice.yml
+parameters: {}
+tags: {}
