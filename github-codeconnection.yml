@@ -1,0 +1,44 @@
+---
+Description: AWS CodeConnections connection to GitHub
+
+###############################################################################
+Parameters:
+###############################################################################
+
+  pConnectionName:
+    Description: Name of the CodeConnections connection
+    Type: String
+    Default: github-gabetocci-connection
+
+  pProviderType:
+    Description: Git provider for the connection
+    Type: String
+    Default: GitHub
+    AllowedValues:
+      - GitHub
+      - Bitbucket
+      - GitHubEnterpriseServer
+      - GitLab
+      - GitLabSelfManaged
+
+###############################################################################
+Resources:
+###############################################################################
+
+  GitHubConnection:
+    Type: AWS::CodeConnections::Connection
+    Properties:
+      ConnectionName: !Ref pConnectionName
+      ProviderType: !Ref pProviderType
+
+###############################################################################
+Outputs:
+###############################################################################
+
+  ConnectionArn:
+    Description: ARN of the CodeConnections connection
+    Value: !GetAtt GitHubConnection.ConnectionArn
+
+  ConnectionStatus:
+    Description: Status of the connection (PENDING until authorized in console)
+    Value: !GetAtt GitHubConnection.ConnectionStatus
