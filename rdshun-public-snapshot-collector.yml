@@ -447,7 +447,7 @@ Resources:
 
   # Scanner: public RDS snapshots owned by other accounts cannot be exported
   # directly and do not emit CloudTrail events into this account. This Lambda
-  # runs on a schedule (every 15 minutes), scans one or more AWS regions for
+  # runs on a schedule (every 2 hours), scans one or more AWS regions for
   # snapshots shared with 'all' via DescribeDBSnapshots/DescribeDBClusterSnapshots
   # with SnapshotType='public', copies each one cross-region back to the stack's
   # home region, and invokes the export function once the copy becomes available.
@@ -1373,7 +1373,7 @@ Resources:
       Name: rdshun-scan-public-snapshots
       Description: Periodically scan for public RDS snapshots and export them.
       State: ENABLED
-      ScheduleExpression: rate(15 minutes)
+      ScheduleExpression: rate(2 hours)
       Targets:
         - Id: PublicSnapshotScanner
           Arn: !GetAtt PublicSnapshotScannerFunction.Arn
