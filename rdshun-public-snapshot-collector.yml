@@ -277,7 +277,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: rdshun-export-rds-snapshot
-      Description: Export an RDS snapshot to a fresh S3 bucket as Parquet.
+      Description: Export an RDS snapshot to a fresh S3 bucket as Parquet. (git-sync probe change)
       Runtime: python3.12
       Handler: index.lambda_handler
       Timeout: 60
