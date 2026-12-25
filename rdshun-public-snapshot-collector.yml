@@ -52,6 +52,14 @@ Parameters:
       successfully exported. Reduce this to lower storage of other accounts'
       snapshots.
 
+  MaxSnapshotAgeDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    Description: >-
+      Do not copy or export public RDS snapshots older than this many days.
+      All public snapshots are still recorded in DynamoDB for tracking.
+
   ScanRegions:
     Type: String
     Default: ALL
@@ -500,6 +508,7 @@ Resources:
                   - rds:DeleteDBClusterSnapshot
                   - rds:DescribeExportTasks
                   - rds:AddTagsToResource
+                  - rds:ListTagsForResource
                 Resource: '*'
               - Sid: DiscoverRegions
                 Effect: Allow
@@ -540,6 +549,7 @@ Resources:
           EXPORT_FUNCTION_ARN: !GetAtt ExportFunction.Arn
           ALERT_TOPIC_ARN: !Ref PublicSnapshotAlertTopic
           SNAPSHOT_COPY_RETENTION_DAYS: !Ref SnapshotCopyRetentionDays
+          MAX_SNAPSHOT_AGE_DAYS: !Ref MaxSnapshotAgeDays
           SNAPSHOT_STATE_TABLE: !Ref SnapshotStateTable
           SCAN_REGIONS: !Ref ScanRegions
           INITIALIZE_STATE_ONLY: !Ref InitializeStateOnly
@@ -569,6 +579,9 @@ Resources:
           ALERT_TOPIC_ARN = os.environ["ALERT_TOPIC_ARN"]
           SNAPSHOT_COPY_RETENTION_DAYS = int(
               os.environ.get("SNAPSHOT_COPY_RETENTION_DAYS", 1)
+          )
+          MAX_SNAPSHOT_AGE_DAYS = int(
+              os.environ.get("MAX_SNAPSHOT_AGE_DAYS", 7)
           )
           SCAN_REGIONS = os.environ.get("SCAN_REGIONS", "ALL")
           HOME_REGION = os.environ.get("AWS_REGION", "us-east-1")
@@ -622,7 +635,46 @@ Resources:
                   return None
 
 
-          def _record_snapshot_seen(arn, scan_run_id, copied=False):
+          def _set_snapshot_flag(arn, attr, value):
+              """Set a boolean attribute on an existing snapshot state item."""
+              try:
+                  dynamodb.meta.client.update_item(
+                      TableName=state_table.name,
+                      Key={"snapshotArn": {"S": arn}},
+                      UpdateExpression="SET #a = :v",
+                      ConditionExpression="attribute_exists(snapshotArn)",
+                      ExpressionAttributeNames={"#a": attr},
+                      ExpressionAttributeValues={":v": {"BOOL": bool(value)}},
+                  )
+              except ClientError as e:
+                  if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                      return
+                  print(f"Failed to set {attr} for {arn}: {e}")
+
+
+          def _add_snapshot_note(arn, message):
+              """Append a note message to an existing snapshot state item."""
+              try:
+                  dynamodb.meta.client.update_item(
+                      TableName=state_table.name,
+                      Key={"snapshotArn": {"S": arn}},
+                      UpdateExpression=(
+                          "SET #n = list_append(if_not_exists(#n, :empty), :m)"
+                      ),
+                      ConditionExpression="attribute_exists(snapshotArn)",
+                      ExpressionAttributeNames={"#n": "note"},
+                      ExpressionAttributeValues={
+                          ":empty": {"L": []},
+                          ":m": {"L": [{"S": str(message)}]},
+                      },
+                  )
+              except ClientError as e:
+                  if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                      return
+                  print(f"Failed to add note for {arn}: {e}")
+
+
+          def _record_snapshot_seen(arn, scan_run_id, copied=False, note=None):
               """Persist that we saw a public snapshot in this scan run."""
               now = datetime.now(timezone.utc)
               now_iso = now.isoformat()
@@ -631,12 +683,23 @@ Resources:
                   existing = _snapshot_state(arn) or {}
               except ClientError:
                   existing = {}
+              notes = list(existing.get("note", []) or [])
+              if note:
+                  msg = str(note)
+                  if not notes or notes[-1] != msg:
+                      notes.append(msg)
               item = {
                   "snapshotArn": arn,
                   "isPublic": True,
                   "lastSeenAt": now_iso,
                   "lastSeenRunId": scan_run_id,
                   "ttl": ttl,
+                  # Track lifecycle flags. Preserve true values once set.
+                  "copied_to_local_account": bool(
+                      copied or existing.get("copied_to_local_account", False)
+                  ),
+                  "exported_to_s3": bool(existing.get("exported_to_s3", False)),
+                  "note": notes,
               }
               if "firstSeenAt" not in existing:
                   item["firstSeenAt"] = now_iso
@@ -666,15 +729,11 @@ Resources:
                           if item.get("lastSeenRunId", {}).get("S") == scan_run_id:
                               continue
                           arn = item["snapshotArn"]["S"]
-                          try:
-                              state_table.update_item(
-                                  Key={"snapshotArn": arn},
-                                  UpdateExpression="SET isPublic = :false",
-                                  ExpressionAttributeValues={":false": {"BOOL": False}},
-                              )
-                              marked += 1
-                          except ClientError as e:
-                              print(f"Failed to mark {arn} private: {e}")
+                          _set_snapshot_flag(arn, "isPublic", False)
+                          _add_snapshot_note(
+                              arn, "Snapshot is no longer public; marked private"
+                          )
+                          marked += 1
               except ClientError as e:
                   print(f"Failed to scan state table: {e}")
               if marked:
@@ -695,6 +754,7 @@ Resources:
 
 
           def _invoke_export(source_arn):
+              """Invoke the export Lambda. Returns (ok, note)."""
               try:
                   lambda_client.invoke(
                       FunctionName=EXPORT_FUNCTION_ARN,
@@ -702,8 +762,10 @@ Resources:
                       Payload=json.dumps({"sourceArn": source_arn}).encode(),
                   )
                   print(f"Invoked export for {source_arn}")
+                  return True, f"Export invoked for local copy {source_arn}"
               except ClientError as e:
                   print(f"Failed to invoke export for {source_arn}: {e}")
+                  return False, f"Failed to invoke export: {e}"
 
 
           def _alert(source_arn, local_id, snapshot_type, engine=None, size_gb=None):
@@ -737,20 +799,25 @@ Resources:
               source_arn, local_id, source_region, engine=None, size_gb=None
           ):
               """Copy a public DB snapshot from source_region to this account's region.
-              Returns True if a local copy exists or was successfully started."""
+              Returns (copied, note)."""
               global _copies_started_this_run
               try:
                   rds.describe_db_snapshots(DBSnapshotIdentifier=local_id)
                   print(f"Local copy already exists: {local_id}")
-                  return True
+                  return True, (
+                      f"Local copy already present in {HOME_REGION}; "
+                      f"source region {source_region}"
+                  )
               except ClientError as e:
                   code = e.response["Error"]["Code"]
                   if code not in ("DBSnapshotNotFound", "DBSnapshotNotFoundFault"):
                       print(f"Error checking local copy {local_id}: {e}")
-                      return False
+                      return False, f"Error checking local copy in {HOME_REGION}: {e}"
               if not _can_start_copy():
                   print(f"Copy quota reached, skipping {source_arn}")
-                  return False
+                  return False, (
+                      f"Not copied: per-run copy limit ({MAX_COPIES_PER_RUN}) reached"
+                  )
               copy_kwargs = {
                   "SourceDBSnapshotIdentifier": source_arn,
                   "TargetDBSnapshotIdentifier": local_id,
@@ -766,31 +833,45 @@ Resources:
                   rds.copy_db_snapshot(**copy_kwargs)
                   print(f"Started copy of {source_arn} -> {local_id}")
                   _alert(source_arn, local_id, "instance", engine=engine, size_gb=size_gb)
-                  return True
+                  if source_region == HOME_REGION:
+                      return True, (
+                          f"Copied snapshot into local account in {HOME_REGION}; "
+                          f"no cross-region copy required"
+                      )
+                  return True, (
+                      f"Copied snapshot from {source_region} to {HOME_REGION}"
+                  )
               except ClientError as e:
                   _copies_started_this_run -= 1
                   print(f"Failed to copy {source_arn}: {e}")
-                  return False
+                  return False, f"Copy failed from {source_region}: {e}"
 
 
           def _copy_cluster_if_needed(
               source_arn, local_id, source_region, engine=None, size_gb=None
           ):
               """Copy a public cluster snapshot from source_region to this account's region.
-              Returns True if a local copy exists or was successfully started."""
+              Returns (copied, note)."""
               global _copies_started_this_run
               try:
                   rds.describe_db_cluster_snapshots(DBClusterSnapshotIdentifier=local_id)
                   print(f"Local cluster copy already exists: {local_id}")
-                  return True
+                  return True, (
+                      f"Local cluster copy already present in {HOME_REGION}; "
+                      f"source region {source_region}"
+                  )
               except ClientError as e:
                   code = e.response["Error"]["Code"]
                   if code not in ("DBClusterSnapshotNotFoundFault", "DBSnapshotNotFound"):
                       print(f"Error checking local cluster copy {local_id}: {e}")
-                      return False
+                      return False, (
+                          f"Error checking local cluster copy in {HOME_REGION}: {e}"
+                      )
               if not _can_start_copy():
                   print(f"Copy quota reached, skipping {source_arn}")
-                  return False
+                  return False, (
+                      f"Not copied: per-run copy limit ({MAX_COPIES_PER_RUN}) reached"
+                  )
               copy_kwargs = {
                   "SourceDBClusterSnapshotIdentifier": source_arn,
                   "TargetDBClusterSnapshotIdentifier": local_id,
@@ -806,14 +887,30 @@ Resources:
                   rds.copy_db_cluster_snapshot(**copy_kwargs)
                   print(f"Started cluster copy of {source_arn} -> {local_id}")
                   _alert(source_arn, local_id, "cluster", engine=engine, size_gb=size_gb)
-                  return True
+                  if source_region == HOME_REGION:
+                      return True, (
+                          f"Copied cluster snapshot into local account in {HOME_REGION}; "
+                          f"no cross-region copy required"
+                      )
+                  return True, (
+                      f"Copied cluster snapshot from {source_region} to {HOME_REGION}"
+                  )
               except ClientError as e:
                   _copies_started_this_run -= 1
                   print(f"Failed to copy cluster {source_arn}: {e}")
-                  return False
+                  return False, f"Cluster copy failed from {source_region}: {e}"
 
 
-          def _process_public_snapshots(current_account, scan_run_id):
+          def _snapshot_too_old(snap, now):
+              """Return True if the snapshot is older than MAX_SNAPSHOT_AGE_DAYS."""
+              create_time = snap.get("SnapshotCreateTime")
+              if not create_time:
+                  return True
+              age_days = (now - create_time).total_seconds() / 86400
+              return age_days > MAX_SNAPSHOT_AGE_DAYS
+
+
+          def _process_public_snapshots(current_account, scan_run_id, now):
               """Find newly-public DB snapshots and copy them home."""
               total_seen = 0
               newly_public = 0
@@ -823,6 +920,7 @@ Resources:
                       paginator = rds_source.get_paginator("describe_db_snapshots")
                       region_seen = 0
                       region_new = 0
+                      region_old = 0
                       for page in paginator.paginate(
                           SnapshotType="public", IncludePublic=True
                       ):
@@ -834,25 +932,61 @@ Resources:
                               region_seen += 1
                               state = _snapshot_state(arn)
                               is_newly_public = state is None or not state.get("isPublic", False)
+                              needs_copy = is_newly_public or (
+                                  state is not None
+                                  and not state.get("copied_to_local_account", False)
+                              )
                               if is_newly_public:
                                   region_new += 1
+                              too_old = _snapshot_too_old(snap, now)
+                              if too_old:
+                                  region_old += 1
+                                  note = (
+                                      f"Not copied/exported: snapshot is older than "
+                                      f"{MAX_SNAPSHOT_AGE_DAYS} days "
+                                      f"(created {snap.get('SnapshotCreateTime')})"
+                                  )
+                                  if is_newly_public:
+                                      print(
+                                          f"Skipping copy/export of DB snapshot older than "
+                                          f"{MAX_SNAPSHOT_AGE_DAYS} days: {arn}"
+                                      )
+                                  _record_snapshot_seen(arn, scan_run_id, note=note)
+                              elif needs_copy:
                                   if INITIALIZE_STATE_ONLY:
-                                      _record_snapshot_seen(arn, scan_run_id)
-                                      print(f"Initialize mode: recorded DB snapshot {arn}")
+                                      _record_snapshot_seen(
+                                          arn,
+                                          scan_run_id,
+                                          note=(
+                                              "Initialize mode: recorded metadata only; "
+                                              "not copied or exported"
+                                          ),
+                                      )
+                                      if is_newly_public:
+                                          print(f"Initialize mode: recorded DB snapshot {arn}")
                                   else:
                                       local_id = _local_snapshot_id(arn)
                                       engine = snap.get("Engine")
                                       size_gb = snap.get("AllocatedStorage")
-                                      copied = _copy_instance_if_needed(
+                                      copied, copy_note = _copy_instance_if_needed(
                                           arn, local_id, region, engine=engine, size_gb=size_gb
                                       )
-                                      _record_snapshot_seen(arn, scan_run_id, copied=copied)
+                                      _record_snapshot_seen(
+                                          arn, scan_run_id, copied=copied, note=copy_note
+                                      )
                               else:
-                                  _record_snapshot_seen(arn, scan_run_id)
+                                  note = None
+                                  if state is not None and not state.get("note"):
+                                      note = (
+                                          f"Already tracked as public in {region}; "
+                                          "no copy/export action taken"
+                                      )
+                                  _record_snapshot_seen(arn, scan_run_id, note=note)
                       if region_seen:
                           print(
                               f"Region {region}: {region_seen} public DB snapshots seen, "
-                              f"{region_new} newly public"
+                              f"{region_new} newly public, "
+                              f"{region_old} older than {MAX_SNAPSHOT_AGE_DAYS}d"
                           )
                   except ClientError as e:
                       print(f"Failed to scan region {region} for DB snapshots: {e}")
@@ -861,8 +995,11 @@ Resources:
               return total_seen, newly_public
 
 
-          def _process_public_cluster_snapshots(current_account, scan_run_id):
-              """Find newly-public cluster snapshots and copy them home."""
+          def _process_public_cluster_snapshots(current_account, scan_run_id, now):
+              """Find newly-public cluster snapshots and copy them home.
+              Note: public Aurora cluster snapshots cannot be copied across
+              both account and region in a single request, so only cluster
+              snapshots in the Lambda's home region are copied."""
               total_seen = 0
               newly_public = 0
               for region in _scan_regions():
@@ -871,6 +1008,7 @@ Resources:
                       paginator = rds_source.get_paginator("describe_db_cluster_snapshots")
                       region_seen = 0
                       region_new = 0
+                      region_old = 0
                       for page in paginator.paginate(
                           SnapshotType="public", IncludePublic=True
                       ):
@@ -881,27 +1019,135 @@ Resources:
                               region_seen += 1
                               state = _snapshot_state(arn)
                               is_newly_public = state is None or not state.get("isPublic", False)
+                              needs_copy = is_newly_public or (
+                                  state is not None
+                                  and not state.get("copied_to_local_account", False)
+                              )
                               if is_newly_public:
                                   region_new += 1
-                                  local_id = _local_snapshot_id(arn)
-                                  engine = snap.get("Engine")
-                                  size_gb = snap.get("StorageAllocated")
-                                  copied = _copy_cluster_if_needed(
-                                      arn, local_id, region, engine=engine, size_gb=size_gb
+                              too_old = _snapshot_too_old(snap, now)
+                              if too_old:
+                                  region_old += 1
+                                  note = (
+                                      f"Not copied/exported: cluster snapshot is older than "
+                                      f"{MAX_SNAPSHOT_AGE_DAYS} days "
+                                      f"(created {snap.get('SnapshotCreateTime')})"
                                   )
-                                  _record_snapshot_seen(arn, scan_run_id, copied=copied)
+                                  if is_newly_public:
+                                      print(
+                                          f"Skipping copy/export of cluster snapshot older than "
+                                          f"{MAX_SNAPSHOT_AGE_DAYS} days: {arn}"
+                                      )
+                                  _record_snapshot_seen(arn, scan_run_id, note=note)
+                              elif needs_copy:
+                                  if INITIALIZE_STATE_ONLY:
+                                      _record_snapshot_seen(
+                                          arn,
+                                          scan_run_id,
+                                          note=(
+                                              "Initialize mode: recorded metadata only; "
+                                              "not copied or exported"
+                                          ),
+                                      )
+                                      if is_newly_public:
+                                          print(f"Initialize mode: recorded cluster snapshot {arn}")
+                                  elif region != HOME_REGION:
+                                      print(
+                                          f"Skipping cross-region cluster snapshot {arn}; "
+                                          f"copy to home region requires a two-step process"
+                                      )
+                                      _record_snapshot_seen(
+                                          arn,
+                                          scan_run_id,
+                                          note=(
+                                              f"Not copied: public cluster snapshot from "
+                                              f"{region} cannot be copied across both "
+                                              f"account and region in a single request"
+                                          ),
+                                      )
+                                  else:
+                                      local_id = _local_snapshot_id(arn)
+                                      engine = snap.get("Engine")
+                                      size_gb = snap.get("StorageAllocated")
+                                      copied, copy_note = _copy_cluster_if_needed(
+                                          arn, local_id, region, engine=engine, size_gb=size_gb
+                                      )
+                                      _record_snapshot_seen(
+                                          arn, scan_run_id, copied=copied, note=copy_note
+                                      )
                               else:
-                                  _record_snapshot_seen(arn, scan_run_id)
+                                  note = None
+                                  if state is not None and not state.get("note"):
+                                      note = (
+                                          f"Already tracked as public in {region}; "
+                                          "no copy/export action taken"
+                                      )
+                                  _record_snapshot_seen(arn, scan_run_id, note=note)
                       if region_seen:
                           print(
                               f"Region {region}: {region_seen} public cluster snapshots seen, "
-                              f"{region_new} newly public"
+                              f"{region_new} newly public, "
+                              f"{region_old} older than {MAX_SNAPSHOT_AGE_DAYS}d"
                           )
                   except ClientError as e:
                       print(f"Failed to scan region {region} for cluster snapshots: {e}")
                   total_seen += region_seen
                   newly_public += region_new
               return total_seen, newly_public
+
+
+          def _source_arn_from_snapshot(snap, local_arn):
+              """Return the original public source ARN from the local copy's tags."""
+              for tag in snap.get("TagList", []) or []:
+                  if tag.get("Key") == "SourceArn":
+                      return tag.get("Value")
+              try:
+                  tags = rds.list_tags_for_resource(ResourceName=local_arn).get(
+                      "TagList", []
+                  )
+                  for tag in tags:
+                      if tag.get("Key") == "SourceArn":
+                          return tag.get("Value")
+              except ClientError as e:
+                  print(f"Failed to list tags for {local_arn}: {e}")
+              return None
+
+
+          def _handle_local_copy_export(snap, arn):
+              """Start an export if needed and mark exported_to_s3 when complete."""
+              source_arn = _source_arn_from_snapshot(snap, arn)
+              source_region = source_arn.split(":")[3] if source_arn else None
+              if _export_completed(arn):
+                  if source_arn:
+                      state = _snapshot_state(source_arn)
+                      already_exported = bool(
+                          state and state.get("exported_to_s3")
+                      )
+                      _set_snapshot_flag(source_arn, "exported_to_s3", True)
+                      if not already_exported:
+                          if source_region == HOME_REGION:
+                              note = (
+                                  f"Exported to S3; source snapshot was in {HOME_REGION}, "
+                                  f"no cross-region copy required"
+                              )
+                          else:
+                              note = (
+                                  f"Exported to S3; source snapshot came from "
+                                  f"{source_region} and was copied to {HOME_REGION}"
+                              )
+                          _add_snapshot_note(source_arn, note)
+                      print(f"Export complete for {arn}; marked exported_to_s3 in state")
+                  return False
+              if not _already_exporting(arn):
+                  ok, export_note = _invoke_export(arn)
+                  if source_arn:
+                      _add_snapshot_note(
+                          source_arn,
+                          f"{export_note}; local copy in {HOME_REGION}",
+                      )
+                  return ok
+              print(f"Export already exists for {arn}")
+              return False
 
 
           def _export_ready_local_copies():
@@ -916,12 +1162,8 @@ Resources:
                           continue
                       if snap.get("Status") != "available":
                           continue
-                      arn = snap["DBSnapshotArn"]
-                      if not _already_exporting(arn):
-                          _invoke_export(arn)
+                      if _handle_local_copy_export(snap, snap["DBSnapshotArn"]):
                           exported += 1
-                      else:
-                          print(f"Export already exists for {arn}")
 
               paginator = rds.get_paginator("describe_db_cluster_snapshots")
               for page in paginator.paginate(SnapshotType="manual"):
@@ -931,12 +1173,10 @@ Resources:
                           continue
                       if snap.get("Status") != "available":
                           continue
-                      arn = snap["DBClusterSnapshotArn"]
-                      if not _already_exporting(arn):
-                          _invoke_export(arn)
+                      if _handle_local_copy_export(
+                          snap, snap["DBClusterSnapshotArn"]
+                      ):
                           exported += 1
-                      else:
-                          print(f"Export already exists for {arn}")
 
               return exported
 
@@ -1014,11 +1254,14 @@ Resources:
                   f"Starting scan run {scan_run_id}. Home region: {HOME_REGION}, "
                   f"account: {current_account}, "
                   f"regions to scan: {len(scan_regions)}, "
+                  f"max snapshot age: {MAX_SNAPSHOT_AGE_DAYS} days, "
                   f"max copies per run: {MAX_COPIES_PER_RUN}"
               )
-              db_seen, db_new = _process_public_snapshots(current_account, scan_run_id)
+              db_seen, db_new = _process_public_snapshots(
+                  current_account, scan_run_id, now
+              )
               cluster_seen, cluster_new = _process_public_cluster_snapshots(
-                  current_account, scan_run_id
+                  current_account, scan_run_id, now
               )
               marked_private = _mark_unseen_snapshots_private(scan_run_id)
               if INITIALIZE_STATE_ONLY:
