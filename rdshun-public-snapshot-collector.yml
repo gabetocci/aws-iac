@@ -308,9 +308,6 @@ Resources:
                 Effect: Allow
                 Action: iam:PassRole
                 Resource: !GetAtt RdsExportRole.Arn
-                Condition:
-                  StringEquals:
-                    iam:PassedToService: export.rds.amazonaws.com
               - Sid: GrantExportKey
                 Effect: Allow
                 Action:
