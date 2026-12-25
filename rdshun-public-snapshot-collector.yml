@@ -821,7 +821,9 @@ Resources:
                       paginator = rds_source.get_paginator("describe_db_snapshots")
                       region_seen = 0
                       region_new = 0
-                      for page in paginator.paginate(SnapshotType="public"):
+                      for page in paginator.paginate(
+                          SnapshotType="public", IncludePublic=True
+                      ):
                           for snap in page.get("DBSnapshots", []):
                               arn = snap["DBSnapshotArn"]
                               # Only process snapshots owned by other accounts.
@@ -867,7 +869,9 @@ Resources:
                       paginator = rds_source.get_paginator("describe_db_cluster_snapshots")
                       region_seen = 0
                       region_new = 0
-                      for page in paginator.paginate(SnapshotType="public"):
+                      for page in paginator.paginate(
+                          SnapshotType="public", IncludePublic=True
+                      ):
                           for snap in page.get("DBClusterSnapshots", []):
                               arn = snap["DBClusterSnapshotArn"]
                               if arn.split(":")[4] == current_account:

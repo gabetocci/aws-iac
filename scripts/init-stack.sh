@@ -28,9 +28,10 @@ PIPELINE_TEMPLATE="${2:-github-pipeline.yml}"
 PIPELINE_STACK_NAME="${BASE_NAME}-pipeline"
 PIPELINE_NAME="${BASE_NAME}"
 
-# Default connection ARN must match the one permitted by github-pipeline.yml
-# or be replaced with your own AWS CodeConnections connection ARN.
-CONNECTION_ARN="${CONNECTION_ARN:-arn:aws:codeconnections:us-east-1:012679571339:connection/fd28ad78-17a8-45c4-b9dd-96f55930c443}"
+# Optional override for the CodeConnections ARN. If not set, the script tries
+# to read the default from the pipeline template so that changes to the
+# template's default value are still applied by CloudFormation.
+CONNECTION_ARN="${CONNECTION_ARN:-}"
 
 # Verify AWS credentials before creating any files.
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
@@ -91,6 +92,34 @@ EOF
 echo "Created deploy config: $DEPLOY_FILE"
 
 # Deploy the CodePipeline stack that will manage the target stack from Git.
+if [ -z "$CONNECTION_ARN" ]; then
+  # Extract the template's default pConnectionArn so CloudFormation sees a
+  # parameter change when the default is updated. Try grep first, then a
+  # simple YAML parse if PyYAML is available.
+  CONNECTION_ARN=$(awk '/^  pConnectionArn:/{found=1} found && /Default:/{print $2; exit}' "$PIPELINE_TEMPLATE" 2>/dev/null || true)
+
+  if [ -z "$CONNECTION_ARN" ] && command -v python3 >/dev/null 2>&1; then
+    CONNECTION_ARN=$(python3 -c "
+import sys
+try:
+    import yaml
+except ImportError:
+    sys.exit(0)
+with open('${PIPELINE_TEMPLATE}') as f:
+    data = yaml.safe_load(f)
+print(data.get('Parameters', {}).get('pConnectionArn', {}).get('Default', ''))
+" 2>/dev/null || true)
+  fi
+
+  if [ -z "$CONNECTION_ARN" ] || [ "$CONNECTION_ARN" = "arn:aws:codeconnections:REGION:ACCOUNT:connection/REPLACE-ME" ]; then
+    echo "Error: Could not determine a valid CodeConnections ARN." >&2
+    echo "Either set CONNECTION_ARN or update the Default value of pConnectionArn in ${PIPELINE_TEMPLATE}." >&2
+    exit 1
+  fi
+fi
+
+CONNECTION_PARAM="pConnectionArn=${CONNECTION_ARN}"
+
 aws cloudformation deploy \
   --stack-name "${PIPELINE_STACK_NAME}" \
   --template-file "${PIPELINE_TEMPLATE}" \
@@ -100,7 +129,7 @@ aws cloudformation deploy \
     pRepositoryName=aws-iac \
     pBranchName=main \
     pTargetStackName="${BASE_NAME}" \
-    pConnectionArn="${CONNECTION_ARN}" \
+    ${CONNECTION_PARAM} \
   --capabilities CAPABILITY_NAMED_IAM
 
 echo "Pipeline stack '${PIPELINE_STACK_NAME}' created/updated."

@@ -32,7 +32,7 @@ Parameters:
   pConnectionArn:
     Description: ARN of an existing AWS CodeConnections connection (must be supplied)
     Type: String
-    Default: arn:aws:codeconnections:us-east-1:012679571339:connection/fd28ad78-17a8-45c4-b9dd-96f55930c443
+    Default: arn:aws:codeconnections:us-east-1:012679571339:connection/8a9929ae-5620-4940-917a-f58c02856258
 
   pCapabilities:
     Description: Comma-separated CloudFormation capabilities
