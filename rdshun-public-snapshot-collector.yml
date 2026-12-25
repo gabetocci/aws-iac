@@ -68,6 +68,14 @@ Parameters:
       Maximum number of in-progress local snapshot copies allowed in the home
       region. Keep at or below the RDS concurrent snapshot copy quota.
 
+  MaxConcurrentExports:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: >-
+      Maximum number of concurrent RDS snapshot export tasks allowed. Keep at
+      or below the RDS concurrent export task limit.
+
   ScanRegions:
     Type: String
     Default: ALL
@@ -320,6 +328,12 @@ Resources:
                 Action:
                   - sns:Publish
                 Resource: !Ref PublicSnapshotAlertTopic
+              - Sid: UpdateSnapshotState
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                Resource: !GetAtt SnapshotStateTable.Arn
 
   ExportFunction:
     Type: AWS::Lambda::Function
@@ -337,6 +351,8 @@ Resources:
           EXPORT_BUCKET: !Ref ExportBucket
           EXPORT_ROLE_ARN: !GetAtt RdsExportRole.Arn
           KMS_KEY_ID: !GetAtt ExportKmsKey.Arn
+          SNAPSHOT_STATE_TABLE: !Ref SnapshotStateTable
+          MAX_CONCURRENT_EXPORTS: !Ref MaxConcurrentExports
       DeadLetterConfig:
         TargetArn: !Ref PublicSnapshotAlertTopic
       Tags:
@@ -351,10 +367,15 @@ Resources:
           from botocore.exceptions import ClientError
 
           rds = boto3.client("rds")
+          dynamodb = boto3.resource("dynamodb")
+          state_table = dynamodb.Table(os.environ["SNAPSHOT_STATE_TABLE"])
 
           ROLE_ARN = os.environ["EXPORT_ROLE_ARN"]
           KMS_KEY_ID = os.environ["KMS_KEY_ID"]
           EXPORT_BUCKET = os.environ["EXPORT_BUCKET"]
+          MAX_CONCURRENT_EXPORTS = int(
+              os.environ.get("MAX_CONCURRENT_EXPORTS", 5)
+          )
 
 
           def _snapshot_arn(event):
@@ -409,6 +430,54 @@ Resources:
               return f"exports/{region}/{account}/{safe_name}-{h}/"
 
 
+          def _normalize_notes(value):
+              if isinstance(value, list):
+                  return [str(v) for v in value]
+              if isinstance(value, str):
+                  return [value]
+              if value in (None, ""):
+                  return []
+              return [str(value)]
+
+
+          def _update_state_note(arn, message):
+              """Append a note to the original public snapshot's state item."""
+              if not arn:
+                  return
+              try:
+                  resp = state_table.get_item(Key={"snapshotArn": arn})
+                  item = resp.get("Item")
+                  if not item:
+                      return
+                  notes = _normalize_notes(item.get("note"))
+                  msg = str(message)
+                  if notes and notes[-1] == msg:
+                      return
+                  notes.append(msg)
+                  item["note"] = notes
+                  state_table.put_item(Item=item)
+              except ClientError as e:
+                  print(f"Failed to update state note for {arn}: {e}")
+
+
+          def _active_export_count():
+              """Count export tasks currently STARTING or IN_PROGRESS."""
+              active = 0
+              paginator = rds.get_paginator("describe_export_tasks")
+              for page in paginator.paginate():
+                  for task in page.get("ExportTasks", []):
+                      if task.get("Status", "").upper() in (
+                          "STARTING", "IN_PROGRESS"
+                      ):
+                          active += 1
+              return active
+
+
+          def _is_export_limit_error(e):
+              code = (e.response.get("Error") or {}).get("Code", "")
+              return "Limit" in code or "limit" in str(e).lower()
+
+
           def _already_exporting(source_arn):
               """Return True if an active/completed export exists for this ARN."""
               paginator = rds.get_paginator("describe_export_tasks")
@@ -422,10 +491,28 @@ Resources:
 
 
           def lambda_handler(event, context):
+              event = event or {}
               arn = _snapshot_arn(event)
+              original_arn = event.get("originalSourceArn")
               if _already_exporting(arn):
                   print(f"Export already exists for {arn}; skipping")
                   return {"sourceArn": arn, "status": "skipped", "reason": "export already exists"}
+              active_exports = _active_export_count()
+              if active_exports >= MAX_CONCURRENT_EXPORTS:
+                  note = (
+                      f"Export deferred: concurrent export limit "
+                      f"({MAX_CONCURRENT_EXPORTS}) reached; will retry next scan"
+                  )
+                  _update_state_note(original_arn, note)
+                  print(
+                      f"Deferred export for {arn}: {active_exports} active "
+                      f"exports (limit {MAX_CONCURRENT_EXPORTS})"
+                  )
+                  return {
+                      "sourceArn": arn,
+                      "status": "deferred",
+                      "activeExports": active_exports,
+                  }
               prefix = _prefix_for(arn)
               # Build a valid RDS ExportTaskIdentifier: <= 60 chars, starts with a
               # letter, only ASCII letters/digits/hyphens, no consecutive or
@@ -441,14 +528,31 @@ Resources:
               if suffix:
                   task_id = f"{task_id}-{suffix}"
               task_id = re.sub(r"-+", "-", task_id).strip("-")
-              resp = rds.start_export_task(
-                  ExportTaskIdentifier=task_id,
-                  SourceArn=arn,
-                  S3BucketName=EXPORT_BUCKET,
-                  S3Prefix=prefix,
-                  IamRoleArn=ROLE_ARN,
-                  KmsKeyId=KMS_KEY_ID,
+              try:
+                  resp = rds.start_export_task(
+                      ExportTaskIdentifier=task_id,
+                      SourceArn=arn,
+                      S3BucketName=EXPORT_BUCKET,
+                      S3Prefix=prefix,
+                      IamRoleArn=ROLE_ARN,
+                      KmsKeyId=KMS_KEY_ID,
+                  )
+              except ClientError as e:
+                  if _is_export_limit_error(e):
+                      note = (
+                          f"Export deferred: concurrent export limit "
+                          f"({MAX_CONCURRENT_EXPORTS}) reached; will retry next scan"
+                      )
+                      _update_state_note(original_arn, note)
+                      print(f"Deferred export for {arn}: {e}")
+                      return {"sourceArn": arn, "status": "deferred"}
+                  _update_state_note(original_arn, f"Export failed: {e}")
+                  raise
+              note = (
+                  f"Export started: task {task_id} -> "
+                  f"s3://{EXPORT_BUCKET}/{prefix}"
               )
+              _update_state_note(original_arn, note)
               print(f"Started export {task_id} of {arn} -> s3://{EXPORT_BUCKET}/{prefix}")
               return {"exportTaskIdentifier": task_id, "sourceArn": arn,
                       "bucket": EXPORT_BUCKET, "prefix": prefix,
@@ -537,6 +641,7 @@ Resources:
           SNAPSHOT_COPY_RETENTION_DAYS: !Ref SnapshotCopyRetentionDays
           MAX_SNAPSHOT_AGE_DAYS: !Ref MaxSnapshotAgeDays
           MAX_CONCURRENT_COPIES: !Ref MaxConcurrentCopies
+          MAX_CONCURRENT_EXPORTS: !Ref MaxConcurrentExports
           SNAPSHOT_STATE_TABLE: !Ref SnapshotStateTable
           SCAN_REGIONS: !Ref ScanRegions
           INITIALIZE_STATE_ONLY: !Ref InitializeStateOnly
@@ -576,6 +681,9 @@ Resources:
           MAX_CONCURRENT_COPIES = int(
               os.environ.get("MAX_CONCURRENT_COPIES", 5)
           )
+          MAX_CONCURRENT_EXPORTS = int(
+              os.environ.get("MAX_CONCURRENT_EXPORTS", 5)
+          )
           INITIALIZE_STATE_ONLY = (
               os.environ.get("INITIALIZE_STATE_ONLY", "false").lower() == "true"
           )
@@ -584,6 +692,7 @@ Resources:
           _copies_started_this_run = 0
           _copies_allowed_this_run = 0
           _copy_quota_exhausted = False
+          _export_slots_remaining = 0
 
 
           def _local_snapshot_id(source_arn):
@@ -709,8 +818,9 @@ Resources:
                   return
               notes = _normalize_notes(state.get("note"))
               msg = str(message)
-              if not notes or notes[-1] != msg:
-                  notes.append(msg)
+              if notes and notes[-1] == msg:
+                  return
+              notes.append(msg)
               state["note"] = notes
               try:
                   state_table.put_item(Item=state)
@@ -808,13 +918,29 @@ Resources:
               return False
 
 
-          def _invoke_export(source_arn):
+          def _active_export_count():
+              """Count export tasks currently STARTING or IN_PROGRESS."""
+              active = 0
+              paginator = rds.get_paginator("describe_export_tasks")
+              for page in paginator.paginate():
+                  for task in page.get("ExportTasks", []):
+                      if task.get("Status", "").upper() in (
+                          "STARTING", "IN_PROGRESS"
+                      ):
+                          active += 1
+              return active
+
+
+          def _invoke_export(source_arn, original_source_arn=None):
               """Invoke the export Lambda. Returns (ok, note)."""
+              payload = {"sourceArn": source_arn}
+              if original_source_arn:
+                  payload["originalSourceArn"] = original_source_arn
               try:
                   lambda_client.invoke(
                       FunctionName=EXPORT_FUNCTION_ARN,
                       InvocationType="Event",
-                      Payload=json.dumps({"sourceArn": source_arn}).encode(),
+                      Payload=json.dumps(payload).encode(),
                   )
                   print(f"Invoked export for {source_arn}")
                   return True, f"Export invoked for local copy {source_arn}"
@@ -1195,6 +1321,7 @@ Resources:
 
           def _handle_local_copy_export(snap, arn):
               """Start an export if needed and mark exported_to_s3 when complete."""
+              global _export_slots_remaining
               source_arn = _source_arn_from_snapshot(snap, arn)
               source_region = source_arn.split(":")[3] if source_arn else None
               if _export_completed(arn):
@@ -1219,7 +1346,22 @@ Resources:
                       print(f"Export complete for {arn}; marked exported_to_s3 in state")
                   return False
               if not _already_exporting(arn):
-                  ok, export_note = _invoke_export(arn)
+                  if _export_slots_remaining <= 0:
+                      print(
+                          f"Deferring export for {arn}: concurrent export limit "
+                          f"({MAX_CONCURRENT_EXPORTS}) reached"
+                      )
+                      if source_arn:
+                          _add_snapshot_note(
+                              source_arn,
+                              f"Export deferred: concurrent export limit "
+                              f"({MAX_CONCURRENT_EXPORTS}) reached; will retry "
+                              f"next scan",
+                          )
+                      return False
+                  ok, export_note = _invoke_export(arn, source_arn)
+                  if ok:
+                      _export_slots_remaining -= 1
                   if source_arn:
                       _add_snapshot_note(
                           source_arn,
@@ -1326,7 +1468,8 @@ Resources:
 
 
           def lambda_handler(event, context):
-              global _copies_started_this_run, _copies_allowed_this_run, _copy_quota_exhausted
+              global _copies_started_this_run, _copies_allowed_this_run
+              global _copy_quota_exhausted, _export_slots_remaining
               _copies_started_this_run = 0
               _copy_quota_exhausted = False
               active_copies = _active_local_copy_count()
@@ -1344,7 +1487,8 @@ Resources:
                   f"max snapshot age: {MAX_SNAPSHOT_AGE_DAYS} days, "
                   f"active local copies: {active_copies}, "
                   f"copy slots available this run: {_copies_allowed_this_run} "
-                  f"(concurrency limit {MAX_CONCURRENT_COPIES})"
+                  f"(concurrency limit {MAX_CONCURRENT_COPIES}), "
+                  f"max concurrent exports: {MAX_CONCURRENT_EXPORTS}"
               )
               db_seen, db_new = _process_public_snapshots(
                   current_account, scan_run_id, now
@@ -1365,6 +1509,15 @@ Resources:
                       "newlyPublicSnapshots": db_new + cluster_new,
                       "markedPrivate": marked_private,
                   }
+              active_exports = _active_export_count()
+              _export_slots_remaining = max(
+                  0, MAX_CONCURRENT_EXPORTS - active_exports
+              )
+              print(
+                  f"Active export tasks: {active_exports}; export slots "
+                  f"available this run: {_export_slots_remaining} "
+                  f"(limit {MAX_CONCURRENT_EXPORTS})"
+              )
               exported_count = _export_ready_local_copies()
               deleted_count = _cleanup_old_local_copies(now)
 
