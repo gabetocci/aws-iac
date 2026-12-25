@@ -19,13 +19,13 @@ Parameters:
       Default snapshot id (or ARN) to export when the invoke event does not
       carry one. Leave blank to require it in the event.
 
-  BucketPrefix:
+  ExportBucketName:
     Type: String
-    Default: rdshun-export
+    Default: ''
     Description: >-
-      Prefix for the per-export S3 buckets. Buckets are named
-      <prefix>-<account>-<snapshot>. The IAM roles below are scoped to this
-      prefix, so changing it means updating the resource ARNs too.
+      Optional explicit name for the single S3 bucket that receives all
+      exported snapshots. Leave blank to let CloudFormation generate a name.
+      Each snapshot export is written under its own S3 prefix inside the bucket.
 
   NotificationEmail:
     Type: String
@@ -60,6 +60,14 @@ Parameters:
       Do not copy or export public RDS snapshots older than this many days.
       All public snapshots are still recorded in DynamoDB for tracking.
 
+  MaxConcurrentCopies:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: >-
+      Maximum number of in-progress local snapshot copies allowed in the home
+      region. Keep at or below the RDS concurrent snapshot copy quota.
+
   ScanRegions:
     Type: String
     Default: ALL
@@ -82,6 +90,7 @@ Parameters:
 
 Conditions:
   HasNotificationEmail: !Not [!Equals [!Ref NotificationEmail, '']]
+  HasExportBucketName: !Not [!Equals [!Ref ExportBucketName, '']]
 
 Resources:
 
@@ -111,6 +120,51 @@ Resources:
     Properties:
       AliasName: alias/rdshun-export
       TargetKeyId: !Ref ExportKmsKey
+
+  # Single S3 bucket for all snapshot exports. Each export gets its own prefix.
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !If [HasExportBucketName, !Ref ExportBucketName, !Ref 'AWS::NoValue']
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt ExportKmsKey.Arn
+            BucketKeyEnabled: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-exports
+            Status: Enabled
+            ExpirationInDays: !Ref ExportRetentionDays
+      Tags:
+        - Key: rdshun-component
+          Value: export-bucket
+
+  ExportBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ExportBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ExportBucket.Arn
+              - !Sub '${ExportBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
 
   # DynamoDB table tracking which public snapshots we have already seen.
   # TTL automatically expires records 30 days after they were last seen.
@@ -202,12 +256,12 @@ Resources:
                   - s3:DeleteObject
                   - s3:AbortMultipartUpload
                   - s3:ListMultipartUploadParts
-                Resource: !Sub 'arn:aws:s3:::${BucketPrefix}-*/*'
+                Resource: !Sub '${ExportBucket.Arn}/*'
               - Effect: Allow
                 Action:
                   - s3:ListBucket
                   - s3:GetBucketLocation
-                Resource: !Sub 'arn:aws:s3:::${BucketPrefix}-*'
+                Resource: !GetAtt ExportBucket.Arn
         - PolicyName: UseExportKmsKey
           PolicyDocument:
             Version: '2012-10-17'
@@ -250,17 +304,6 @@ Resources:
                   - rds:DescribeDBSnapshots
                   - rds:DescribeDBClusterSnapshots
                 Resource: '*'
-              - Sid: CreateAndLockBuckets
-                Effect: Allow
-                Action:
-                  - s3:CreateBucket
-                  - s3:ListBucket
-                  - s3:GetBucketLocation
-                  - s3:PutBucketPublicAccessBlock
-                  - s3:PutBucketEncryption
-                  - s3:PutBucketLifecycleConfiguration
-                  - s3:PutBucketPolicy
-                Resource: !Sub 'arn:aws:s3:::${BucketPrefix}-*'
               - Sid: PassExportRole
                 Effect: Allow
                 Action: iam:PassRole
@@ -285,7 +328,7 @@ Resources:
     Type: AWS::Lambda::Function
     Properties:
       FunctionName: rdshun-export-rds-snapshot
-      Description: Export an RDS snapshot to a fresh S3 bucket as Parquet. (git-sync probe change)
+      Description: Export an RDS snapshot to the shared S3 bucket under a per-snapshot prefix as Parquet.
       Runtime: python3.12
       Handler: index.lambda_handler
       Timeout: 60
@@ -294,10 +337,9 @@ Resources:
       Environment:
         Variables:
           SNAPSHOT_IDENTIFIER: !Ref SnapshotIdentifier
-          BUCKET_PREFIX: !Ref BucketPrefix
+          EXPORT_BUCKET: !Ref ExportBucket
           EXPORT_ROLE_ARN: !GetAtt RdsExportRole.Arn
           KMS_KEY_ID: !GetAtt ExportKmsKey.Arn
-          EXPORT_RETENTION_DAYS: !Ref ExportRetentionDays
       DeadLetterConfig:
         TargetArn: !Ref PublicSnapshotAlertTopic
       Tags:
@@ -306,19 +348,16 @@ Resources:
       Code:
         ZipFile: |
           import os
-          import json
           import re
           import hashlib
           import boto3
           from botocore.exceptions import ClientError
 
           rds = boto3.client("rds")
-          s3 = boto3.client("s3")
 
           ROLE_ARN = os.environ["EXPORT_ROLE_ARN"]
           KMS_KEY_ID = os.environ["KMS_KEY_ID"]
-          PREFIX = os.environ.get("BUCKET_PREFIX", "rdshun-export")
-          REGION = os.environ.get("AWS_REGION", "us-east-1")
+          EXPORT_BUCKET = os.environ["EXPORT_BUCKET"]
 
 
           def _snapshot_arn(event):
@@ -364,77 +403,13 @@ Resources:
               return d["DBClusterSnapshots"][0]["DBClusterSnapshotArn"]
 
 
-          def _bucket_for(arn):
-              account, name = arn.split(":")[4], arn.split(":")[-1]
+          def _prefix_for(arn):
+              """Build a unique S3 prefix (directory) for this snapshot export."""
+              parts = arn.split(":")
+              region, account, name = parts[3], parts[4], parts[-1]
               h = hashlib.sha256(arn.encode()).hexdigest()[:8]
-              safe_name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:20]
-              b = re.sub(r"[^a-z0-9-]", "-", f"{PREFIX}-{account}-{safe_name}-{h}".lower())
-              return b[:63].strip("-")
-
-
-          def _ensure_bucket(name):
-              try:
-                  s3.head_bucket(Bucket=name)
-                  return
-              except ClientError as e:
-                  if e.response["Error"]["Code"] != "404":
-                      raise
-              cfg = ({} if REGION == "us-east-1"
-                     else {"CreateBucketConfiguration": {"LocationConstraint": REGION}})
-              s3.create_bucket(Bucket=name, **cfg)
-              s3.put_public_access_block(
-                  Bucket=name,
-                  PublicAccessBlockConfiguration={
-                      "BlockPublicAcls": True, "IgnorePublicAcls": True,
-                      "BlockPublicPolicy": True, "RestrictPublicBuckets": True})
-              s3.put_bucket_encryption(
-                  Bucket=name,
-                  ServerSideEncryptionConfiguration={
-                      "Rules": [
-                          {
-                              "ApplyServerSideEncryptionByDefault": {
-                                  "SSEAlgorithm": "aws:kms",
-                                  "KMSMasterKeyID": KMS_KEY_ID,
-                              },
-                              "BucketKeyEnabled": True,
-                          }
-                      ]
-                  })
-              retention = int(os.environ.get("EXPORT_RETENTION_DAYS", 7))
-              s3.put_bucket_lifecycle_configuration(
-                  Bucket=name,
-                  LifecycleConfiguration={
-                      "Rules": [
-                          {
-                              "ID": "expire-exports",
-                              "Status": "Enabled",
-                              "Filter": {"Prefix": ""},
-                              "Expiration": {"Days": retention},
-                          }
-                      ]
-                  })
-              s3.put_bucket_policy(
-                  Bucket=name,
-                  Policy=json.dumps(
-                      {
-                          "Version": "2012-10-17",
-                          "Statement": [
-                              {
-                                  "Sid": "DenyInsecureTransport",
-                                  "Effect": "Deny",
-                                  "Principal": "*",
-                                  "Action": "s3:*",
-                                  "Resource": [
-                                      f"arn:aws:s3:::{name}",
-                                      f"arn:aws:s3:::{name}/*",
-                                  ],
-                                  "Condition": {
-                                      "Bool": {"aws:SecureTransport": "false"}
-                                  },
-                              }
-                          ]
-                      }
-                  ))
+              safe_name = re.sub(r"[^a-z0-9-]", "-", name.lower()).strip("-")[:40]
+              return f"exports/{region}/{account}/{safe_name}-{h}/"
 
 
           def _already_exporting(source_arn):
@@ -454,20 +429,22 @@ Resources:
               if _already_exporting(arn):
                   print(f"Export already exists for {arn}; skipping")
                   return {"sourceArn": arn, "status": "skipped", "reason": "export already exists"}
-              bucket = _bucket_for(arn)
-              _ensure_bucket(bucket)
-              task_id = (re.sub(r"[^A-Za-z0-9-]", "-", "exp-" + arn.split(":")[-1])[:52]
+              prefix = _prefix_for(arn)
+              # Keep ExportTaskIdentifier <= 60 chars (RDS limit).
+              task_id = (re.sub(r"[^A-Za-z0-9-]", "-", "exp-" + arn.split(":")[-1])[:50]
                          + "-" + context.aws_request_id[:8])
               resp = rds.start_export_task(
                   ExportTaskIdentifier=task_id,
                   SourceArn=arn,
-                  S3BucketName=bucket,
+                  S3BucketName=EXPORT_BUCKET,
+                  S3Prefix=prefix,
                   IamRoleArn=ROLE_ARN,
                   KmsKeyId=KMS_KEY_ID,
               )
-              print(f"Started export {task_id} of {arn} -> s3://{bucket}")
+              print(f"Started export {task_id} of {arn} -> s3://{EXPORT_BUCKET}/{prefix}")
               return {"exportTaskIdentifier": task_id, "sourceArn": arn,
-                      "bucket": bucket, "status": resp.get("Status")}
+                      "bucket": EXPORT_BUCKET, "prefix": prefix,
+                      "status": resp.get("Status")}
 
   # -------------------------------------------------------------
 
@@ -550,6 +527,7 @@ Resources:
           ALERT_TOPIC_ARN: !Ref PublicSnapshotAlertTopic
           SNAPSHOT_COPY_RETENTION_DAYS: !Ref SnapshotCopyRetentionDays
           MAX_SNAPSHOT_AGE_DAYS: !Ref MaxSnapshotAgeDays
+          MAX_CONCURRENT_COPIES: !Ref MaxConcurrentCopies
           SNAPSHOT_STATE_TABLE: !Ref SnapshotStateTable
           SCAN_REGIONS: !Ref ScanRegions
           INITIALIZE_STATE_ONLY: !Ref InitializeStateOnly
@@ -585,13 +563,17 @@ Resources:
           )
           SCAN_REGIONS = os.environ.get("SCAN_REGIONS", "ALL")
           HOME_REGION = os.environ.get("AWS_REGION", "us-east-1")
-          MAX_COPIES_PER_RUN = int(os.environ.get("MAX_COPIES_PER_RUN", 5))
+          MAX_CONCURRENT_COPIES = int(
+              os.environ.get("MAX_CONCURRENT_COPIES", 5)
+          )
           INITIALIZE_STATE_ONLY = (
               os.environ.get("INITIALIZE_STATE_ONLY", "false").lower() == "true"
           )
           LOCAL_COPY_PREFIX = "rdshun-copy"
           STATE_RECORD_TTL_DAYS = 30
           _copies_started_this_run = 0
+          _copies_allowed_this_run = 0
+          _copy_quota_exhausted = False
 
 
           def _local_snapshot_id(source_arn):
@@ -616,10 +598,62 @@ Resources:
               return [r["RegionName"] for r in ec2.describe_regions()["Regions"]]
 
 
+          def _active_local_copy_count():
+              """Count local snapshot copies that are still being created."""
+              active = 0
+              paginator = rds.get_paginator("describe_db_snapshots")
+              for page in paginator.paginate(SnapshotType="manual"):
+                  for snap in page.get("DBSnapshots", []):
+                      if not snap["DBSnapshotIdentifier"].startswith(LOCAL_COPY_PREFIX):
+                          continue
+                      if snap.get("Status") not in (
+                          "available", "failed", "deleting", "deleted"
+                      ):
+                          active += 1
+              paginator = rds.get_paginator("describe_db_cluster_snapshots")
+              for page in paginator.paginate(SnapshotType="manual"):
+                  for snap in page.get("DBClusterSnapshots", []):
+                      if not snap["DBClusterSnapshotIdentifier"].startswith(
+                          LOCAL_COPY_PREFIX
+                      ):
+                          continue
+                      if snap.get("Status") not in (
+                          "available", "failed", "deleting", "deleted"
+                      ):
+                          active += 1
+              return active
+
+
+          def _is_snapshot_quota_error(e):
+              code = (e.response.get("Error") or {}).get("Code", "").lower()
+              msg = str(e).lower()
+              return (
+                  "quota" in code
+                  or "quota" in msg
+                  or "concurrent" in msg
+                  or "maximum number" in msg
+                  or "limit" in msg
+              )
+
+
+          def _copy_skip_note():
+              if _copy_quota_exhausted:
+                  return (
+                      "Not copied: RDS concurrent snapshot copy quota reached; "
+                      "retrying on next scan"
+                  )
+              return (
+                  f"Not copied: copy concurrency/allowed slots reached "
+                  f"(limit {MAX_CONCURRENT_COPIES})"
+              )
+
+
           def _can_start_copy():
-              """Enforce a per-run cap to avoid RDS concurrent-copy quota errors."""
+              """Enforce concurrency and per-run caps for snapshot copies."""
               global _copies_started_this_run
-              if _copies_started_this_run >= MAX_COPIES_PER_RUN:
+              if _copy_quota_exhausted:
+                  return False
+              if _copies_started_this_run >= _copies_allowed_this_run:
                   return False
               _copies_started_this_run += 1
               return True
@@ -800,7 +834,7 @@ Resources:
           ):
               """Copy a public DB snapshot from source_region to this account's region.
               Returns (copied, note)."""
-              global _copies_started_this_run
+              global _copies_started_this_run, _copy_quota_exhausted
               try:
                   rds.describe_db_snapshots(DBSnapshotIdentifier=local_id)
                   print(f"Local copy already exists: {local_id}")
@@ -815,9 +849,7 @@ Resources:
                       return False, f"Error checking local copy in {HOME_REGION}: {e}"
               if not _can_start_copy():
                   print(f"Copy quota reached, skipping {source_arn}")
-                  return False, (
-                      f"Not copied: per-run copy limit ({MAX_COPIES_PER_RUN}) reached"
-                  )
+                  return False, _copy_skip_note()
               copy_kwargs = {
                   "SourceDBSnapshotIdentifier": source_arn,
                   "TargetDBSnapshotIdentifier": local_id,
@@ -843,6 +875,15 @@ Resources:
                   )
               except ClientError as e:
                   _copies_started_this_run -= 1
+                  if _is_snapshot_quota_error(e):
+                      _copy_quota_exhausted = True
+                      print(
+                          f"RDS snapshot copy quota reached while copying {source_arn}: {e}"
+                      )
+                      return False, (
+                          f"Copy failed from {source_region}: RDS snapshot copy "
+                          f"quota reached ({e})"
+                      )
                   print(f"Failed to copy {source_arn}: {e}")
                   return False, f"Copy failed from {source_region}: {e}"
 
@@ -852,7 +893,7 @@ Resources:
           ):
               """Copy a public cluster snapshot from source_region to this account's region.
               Returns (copied, note)."""
-              global _copies_started_this_run
+              global _copies_started_this_run, _copy_quota_exhausted
               try:
                   rds.describe_db_cluster_snapshots(DBClusterSnapshotIdentifier=local_id)
                   print(f"Local cluster copy already exists: {local_id}")
@@ -869,9 +910,7 @@ Resources:
                       )
               if not _can_start_copy():
                   print(f"Copy quota reached, skipping {source_arn}")
-                  return False, (
-                      f"Not copied: per-run copy limit ({MAX_COPIES_PER_RUN}) reached"
-                  )
+                  return False, _copy_skip_note()
               copy_kwargs = {
                   "SourceDBClusterSnapshotIdentifier": source_arn,
                   "TargetDBClusterSnapshotIdentifier": local_id,
@@ -897,6 +936,16 @@ Resources:
                   )
               except ClientError as e:
                   _copies_started_this_run -= 1
+                  if _is_snapshot_quota_error(e):
+                      _copy_quota_exhausted = True
+                      print(
+                          f"RDS cluster snapshot copy quota reached while copying "
+                          f"{source_arn}: {e}"
+                      )
+                      return False, (
+                          f"Cluster copy failed from {source_region}: RDS snapshot "
+                          f"copy quota reached ({e})"
+                      )
                   print(f"Failed to copy cluster {source_arn}: {e}")
                   return False, f"Cluster copy failed from {source_region}: {e}"
 
@@ -920,7 +969,7 @@ Resources:
                       paginator = rds_source.get_paginator("describe_db_snapshots")
                       region_seen = 0
                       region_new = 0
-                      region_old = 0
+                      region_newer = 0
                       for page in paginator.paginate(
                           SnapshotType="public", IncludePublic=True
                       ):
@@ -939,8 +988,9 @@ Resources:
                               if is_newly_public:
                                   region_new += 1
                               too_old = _snapshot_too_old(snap, now)
+                              if not too_old:
+                                  region_newer += 1
                               if too_old:
-                                  region_old += 1
                                   note = (
                                       f"Not copied/exported: snapshot is older than "
                                       f"{MAX_SNAPSHOT_AGE_DAYS} days "
@@ -986,7 +1036,7 @@ Resources:
                           print(
                               f"Region {region}: {region_seen} public DB snapshots seen, "
                               f"{region_new} newly public, "
-                              f"{region_old} not newer than {MAX_SNAPSHOT_AGE_DAYS}d"
+                              f"{region_newer} newer than {MAX_SNAPSHOT_AGE_DAYS}d"
                           )
                   except ClientError as e:
                       print(f"Failed to scan region {region} for DB snapshots: {e}")
@@ -1008,7 +1058,7 @@ Resources:
                       paginator = rds_source.get_paginator("describe_db_cluster_snapshots")
                       region_seen = 0
                       region_new = 0
-                      region_old = 0
+                      region_newer = 0
                       for page in paginator.paginate(
                           SnapshotType="public", IncludePublic=True
                       ):
@@ -1026,8 +1076,9 @@ Resources:
                               if is_newly_public:
                                   region_new += 1
                               too_old = _snapshot_too_old(snap, now)
+                              if not too_old:
+                                  region_newer += 1
                               if too_old:
-                                  region_old += 1
                                   note = (
                                       f"Not copied/exported: cluster snapshot is older than "
                                       f"{MAX_SNAPSHOT_AGE_DAYS} days "
@@ -1087,7 +1138,7 @@ Resources:
                           print(
                               f"Region {region}: {region_seen} public cluster snapshots seen, "
                               f"{region_new} newly public, "
-                              f"{region_old} not newer than {MAX_SNAPSHOT_AGE_DAYS}d"
+                              f"{region_newer} newer than {MAX_SNAPSHOT_AGE_DAYS}d"
                           )
                   except ClientError as e:
                       print(f"Failed to scan region {region} for cluster snapshots: {e}")
@@ -1246,6 +1297,13 @@ Resources:
 
 
           def lambda_handler(event, context):
+              global _copies_started_this_run, _copies_allowed_this_run, _copy_quota_exhausted
+              _copies_started_this_run = 0
+              _copy_quota_exhausted = False
+              active_copies = _active_local_copy_count()
+              _copies_allowed_this_run = max(
+                  0, MAX_CONCURRENT_COPIES - active_copies
+              )
               current_account = sts.get_caller_identity()["Account"]
               scan_regions = _scan_regions()
               now = datetime.now(timezone.utc)
@@ -1255,7 +1313,9 @@ Resources:
                   f"account: {current_account}, "
                   f"regions to scan: {len(scan_regions)}, "
                   f"max snapshot age: {MAX_SNAPSHOT_AGE_DAYS} days, "
-                  f"max copies per run: {MAX_COPIES_PER_RUN}"
+                  f"active local copies: {active_copies}, "
+                  f"copy slots available this run: {_copies_allowed_this_run} "
+                  f"(concurrency limit {MAX_CONCURRENT_COPIES})"
               )
               db_seen, db_new = _process_public_snapshots(
                   current_account, scan_run_id, now
@@ -1404,6 +1464,12 @@ Resources:
       TreatMissingData: notBreaching
 
 Outputs:
+  ExportBucketName:
+    Description: S3 bucket receiving all snapshot exports
+    Value: !Ref ExportBucket
+  ExportBucketArn:
+    Description: ARN of the S3 bucket receiving all snapshot exports
+    Value: !GetAtt ExportBucket.Arn
   SnapshotStateTableName:
     Description: DynamoDB table tracking public snapshot state
     Value: !Ref SnapshotStateTable
