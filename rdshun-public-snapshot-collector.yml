@@ -738,6 +738,7 @@ Resources:
           ):
               """Copy a public DB snapshot from source_region to this account's region.
               Returns True if a local copy exists or was successfully started."""
+              global _copies_started_this_run
               try:
                   rds.describe_db_snapshots(DBSnapshotIdentifier=local_id)
                   print(f"Local copy already exists: {local_id}")
@@ -777,6 +778,7 @@ Resources:
           ):
               """Copy a public cluster snapshot from source_region to this account's region.
               Returns True if a local copy exists or was successfully started."""
+              global _copies_started_this_run
               try:
                   rds.describe_db_cluster_snapshots(DBClusterSnapshotIdentifier=local_id)
                   print(f"Local cluster copy already exists: {local_id}")
