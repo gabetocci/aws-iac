@@ -683,20 +683,35 @@ Resources:
                   print(f"Failed to set {attr} for {arn}: {e}")
 
 
+          def _normalize_notes(value):
+              """Return the existing note value as a list of strings."""
+              if isinstance(value, list):
+                  return [str(v) for v in value]
+              if isinstance(value, str):
+                  return [value]
+              if value in (None, ""):
+                  return []
+              return [str(value)]
+
+
           def _add_snapshot_note(arn, message):
               """Append a note message to an existing snapshot state item."""
+              state = _snapshot_state(arn)
+              if not state:
+                  return
+              notes = _normalize_notes(state.get("note"))
+              msg = str(message)
+              if not notes or notes[-1] != msg:
+                  notes.append(msg)
               try:
                   dynamodb.meta.client.update_item(
                       TableName=state_table.name,
                       Key={"snapshotArn": {"S": arn}},
-                      UpdateExpression=(
-                          "SET #n = list_append(if_not_exists(#n, :empty), :m)"
-                      ),
+                      UpdateExpression="SET #n = :v",
                       ConditionExpression="attribute_exists(snapshotArn)",
                       ExpressionAttributeNames={"#n": "note"},
                       ExpressionAttributeValues={
-                          ":empty": {"L": []},
-                          ":m": {"L": [{"S": str(message)}]},
+                          ":v": {"L": [{"S": m} for m in notes]}
                       },
                   )
               except ClientError as e:
@@ -714,7 +729,7 @@ Resources:
                   existing = _snapshot_state(arn) or {}
               except ClientError:
                   existing = {}
-              notes = list(existing.get("note", []) or [])
+              notes = _normalize_notes(existing.get("note"))
               if note:
                   msg = str(note)
                   if not notes or notes[-1] != msg:
