@@ -70,7 +70,7 @@ Parameters:
 
   InitializeStateOnly:
     Type: String
-    Default: 'true'
+    Default: 'false'
     AllowedValues:
       - 'true'
       - 'false'
@@ -986,7 +986,7 @@ Resources:
                           print(
                               f"Region {region}: {region_seen} public DB snapshots seen, "
                               f"{region_new} newly public, "
-                              f"{region_old} older than {MAX_SNAPSHOT_AGE_DAYS}d"
+                              f"{region_old} not newer than {MAX_SNAPSHOT_AGE_DAYS}d"
                           )
                   except ClientError as e:
                       print(f"Failed to scan region {region} for DB snapshots: {e}")
@@ -1087,7 +1087,7 @@ Resources:
                           print(
                               f"Region {region}: {region_seen} public cluster snapshots seen, "
                               f"{region_new} newly public, "
-                              f"{region_old} older than {MAX_SNAPSHOT_AGE_DAYS}d"
+                              f"{region_old} not newer than {MAX_SNAPSHOT_AGE_DAYS}d"
                           )
                   except ClientError as e:
                       print(f"Failed to scan region {region} for cluster snapshots: {e}")
