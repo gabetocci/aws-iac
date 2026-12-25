@@ -427,9 +427,20 @@ Resources:
                   print(f"Export already exists for {arn}; skipping")
                   return {"sourceArn": arn, "status": "skipped", "reason": "export already exists"}
               prefix = _prefix_for(arn)
-              # Keep ExportTaskIdentifier <= 60 chars (RDS limit).
-              task_id = (re.sub(r"[^A-Za-z0-9-]", "-", "exp-" + arn.split(":")[-1])[:50]
-                         + "-" + context.aws_request_id[:8])
+              # Build a valid RDS ExportTaskIdentifier: <= 60 chars, starts with a
+              # letter, only ASCII letters/digits/hyphens, no consecutive or
+              # trailing hyphens.
+              base = re.sub(
+                  r"[^A-Za-z0-9-]", "-", "exp-" + arn.split(":")[-1]
+              )
+              base = re.sub(r"-+", "-", base).strip("-")
+              suffix = re.sub(
+                  r"[^A-Za-z0-9]", "", context.aws_request_id
+              )[:8]
+              task_id = base[:50].rstrip("-")
+              if suffix:
+                  task_id = f"{task_id}-{suffix}"
+              task_id = re.sub(r"-+", "-", task_id).strip("-")
               resp = rds.start_export_task(
                   ExportTaskIdentifier=task_id,
                   SourceArn=arn,
@@ -521,6 +532,7 @@ Resources:
       Environment:
         Variables:
           EXPORT_FUNCTION_ARN: !GetAtt ExportFunction.Arn
+          EXPORT_BUCKET_ARN: !GetAtt ExportBucket.Arn
           ALERT_TOPIC_ARN: !Ref PublicSnapshotAlertTopic
           SNAPSHOT_COPY_RETENTION_DAYS: !Ref SnapshotCopyRetentionDays
           MAX_SNAPSHOT_AGE_DAYS: !Ref MaxSnapshotAgeDays
@@ -551,6 +563,7 @@ Resources:
           state_table = dynamodb.Table(os.environ["SNAPSHOT_STATE_TABLE"])
 
           EXPORT_FUNCTION_ARN = os.environ["EXPORT_FUNCTION_ARN"]
+          EXPORT_BUCKET_ARN = os.environ.get("EXPORT_BUCKET_ARN", "")
           ALERT_TOPIC_ARN = os.environ["ALERT_TOPIC_ARN"]
           SNAPSHOT_COPY_RETENTION_DAYS = int(
               os.environ.get("SNAPSHOT_COPY_RETENTION_DAYS", 1)
@@ -762,6 +775,10 @@ Resources:
                           _set_snapshot_flag(arn, "isPublic", False)
                           _add_snapshot_note(
                               arn, "Snapshot is no longer public; marked private"
+                          )
+                          print(
+                              f"Visibility change: public -> private "
+                              f"snapshotArn={arn} bucketArn={EXPORT_BUCKET_ARN}"
                           )
                           marked += 1
                       last_key = resp.get("LastEvaluatedKey")
@@ -990,6 +1007,10 @@ Resources:
                                   and not state.get("copied_to_local_account", False)
                               )
                               if is_newly_public:
+                                  print(
+                                      f"Visibility change: private -> public "
+                                      f"snapshotArn={arn} bucketArn={EXPORT_BUCKET_ARN}"
+                                  )
                                   region_new += 1
                               too_old = _snapshot_too_old(snap, now)
                               if not too_old:
@@ -1078,6 +1099,10 @@ Resources:
                                   and not state.get("copied_to_local_account", False)
                               )
                               if is_newly_public:
+                                  print(
+                                      f"Visibility change: private -> public "
+                                      f"snapshotArn={arn} bucketArn={EXPORT_BUCKET_ARN}"
+                                  )
                                   region_new += 1
                               too_old = _snapshot_too_old(snap, now)
                               if not too_old:
